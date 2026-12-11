@@ -10,13 +10,53 @@ const PAGE: &str = r#"<!DOCTYPE html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
   <title>agentlink</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 24px 16px;
+      background: #090b0f;
+      color: #f3f5f8;
+      font: 400 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", system-ui, sans-serif;
+    }
+    main {
+      width: min(100%, 460px);
+      background: #10131a;
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 14px;
+      padding: 28px 24px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.32);
+    }
+    h1 { margin: 0 0 10px; font-size: 1.25rem; font-weight: 650; letter-spacing: -0.02em; }
+    p { margin: 0 0 10px; color: #98a2b3; font-size: 0.92rem; }
+    a {
+      display: inline-flex;
+      align-items: center;
+      margin-top: 8px;
+      height: 34px;
+      padding: 0 14px;
+      border-radius: 8px;
+      background: #151923;
+      border: 1px solid rgba(255,255,255,0.12);
+      color: #f3f5f8;
+      text-decoration: none;
+      font-size: 0.86rem;
+      font-weight: 560;
+    }
+    a:hover { background: #1b2130; }
+  </style>
 </head>
 <body>
   <main>
     <h1>Browser control is not available</h1>
     <p>This page does not open a shell, files, or a desktop. The relay would see that traffic, and a web login is not a grant on the machine.</p>
     <p>Use a sealed client after the node operator has issued a grant for that client's key.</p>
+    <a href="/">← Back to dashboard</a>
   </main>
 </body>
 </html>
@@ -175,7 +215,7 @@ fn split_env(name: &str) -> Vec<String> {
 
 fn http_ok_for(content_type: &str, body: &[u8], head: bool) -> Vec<u8> {
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let mut out = header.into_bytes();

@@ -1,825 +1,1142 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta name="color-scheme" content="light">
-<meta name="theme-color" content="#fbf3ea">
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#090b0f">
 <title>agentlink</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='18' fill='%23241814'/%3E%3Crect x='6' y='6' width='52' height='52' rx='16' fill='%23fffaf4'/%3E%3Cpath d='M24 40c-6 2-10 8-8 14' fill='none' stroke='%2368c0c0' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M30 42c-2 7-1 12 2 16' fill='none' stroke='%2368c0c0' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M38 42c3 7 6 11 4 16' fill='none' stroke='%2368c0c0' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M22 34c-6-6-6-12-1-16' fill='none' stroke='%2368c0c0' stroke-width='5' stroke-linecap='round'/%3E%3Cellipse cx='36' cy='30' rx='13' ry='11' fill='%2368c0c0' stroke='%23241814' stroke-width='2'/%3E%3Cellipse cx='31' cy='28' rx='3.4' ry='4' fill='%23fff' stroke='%23241814' stroke-width='1.2'/%3E%3Cellipse cx='41' cy='28' rx='3.4' ry='4' fill='%23fff' stroke='%23241814' stroke-width='1.2'/%3E%3Ccircle cx='31.4' cy='27' r='1.3' fill='%23241814'/%3E%3Ccircle cx='41.6' cy='26.6' r='1.3' fill='%23241814'/%3E%3Cellipse cx='36' cy='35' rx='2.4' ry='3.2' fill='%23f08a8c' stroke='%23241814' stroke-width='1'/%3E%3Cpath d='M45 31c.6 2 .4 3.4-.2 4.6a1.4 1.4 0 1 1-2 0c0-1.2.6-2.6 1.4-4.6z' fill='%23f7fbff' stroke='%23241814' stroke-width='.8'/%3E%3Ccircle cx='18' cy='16' r='4.2' fill='none' stroke='%23dfe3e6' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%23818cf8'/%3E%3Cstop offset='100%25' stop-color='%2338bdf8'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='%2310131a' stroke='%23272e3f' stroke-width='2'/%3E%3Cpath d='M32 14c-9 0-16 6.8-16 15.2 0 5.4 3.2 9.4 7.6 11.4l-4.6 8.2m10-7.2-1.8 9.2m7.6-9.2 1.8 9.2m3.8-10.2 4.6 8.2M48 29.2C48 20.8 41 14 32 14z' fill='none' stroke='url(%23g)' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='26.5' cy='28.5' r='2.3' fill='%23f3f5f8'/%3E%3Ccircle cx='37.5' cy='28.5' r='2.3' fill='%23f3f5f8'/%3E%3C/svg%3E">
 <style>
-  /* Sticker palette sampled from the octopus mark and the sguala icon:
-     body #68c0c0, mouth #f08a8c, fur #f0b898 / #fbc7a5, tail #481562, contour #241814.
-     The field is warm paper so the stickers sit on a desk, not a dark ink panel. */
   :root {
-    color-scheme: light;
-    --paper: #fbf3ea;
-    --card: #fffdfb;
-    --field: #fffdfb;
-    --ink: #241814;
-    --muted: #6a5146;
-    --cyan: #68c0c0;
-    --cyan-deep: #0e3f42;
-    --cyan-soft: #d7f4f3;
-    --peach: #f0b898;
-    --fur: #fbc7a5;
-    --tail: #481562;
-    --lilac-soft: #f3e6f8;
-    --mouth: #f08a8c;
-    --mouth-ink: #8a3040;
-    --mouth-soft: #fde8e6;
-    --danger-fill: #f7c9cb;
-    --offline-bg: #f6eadf;
-    --offline-ink: #5c463c;
-    --pending-ink: #4a215f;
-    --shadow: 4px 4px 0 var(--ink);
-    --shadow-sm: 3px 3px 0 var(--ink);
-    --radius: 28px;
-    --radius-sm: 16px;
+    color-scheme: dark;
+    --bg: #090b0f;
+    --bg-glow: rgba(110, 123, 242, 0.13);
+    --panel: #10131a;
+    --surface: #151923;
+    --surface-hover: #1b2130;
+    --surface-active: #202738;
+    --input: #0c0f15;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --text: #f3f5f8;
+    --text-secondary: #98a2b3;
+    --text-muted: #667085;
+    --accent: #6e7bf2;
+    --accent-hover: #818cf8;
+    --accent-soft: rgba(110, 123, 242, 0.14);
+    --accent-border: rgba(110, 123, 242, 0.35);
+    --on-accent: #ffffff;
+    --ok: #22c55e;
+    --ok-soft: rgba(34, 197, 94, 0.12);
+    --ok-text: #4ade80;
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.12);
+    --warn-text: #fbbf24;
+    --danger: #ef4444;
+    --danger-soft: rgba(239, 68, 68, 0.12);
+    --danger-border: rgba(239, 68, 68, 0.34);
+    --danger-text: #f87171;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.32), 0 12px 32px rgba(0, 0, 0, 0.28);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --radius-lg: 14px;
+    --radius: 10px;
+    --radius-sm: 8px;
     --tap: 48px;
-    --font: ui-rounded, "SF Pro Rounded", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "WenQuanYi Micro Hei", "Droid Sans Fallback", ui-sans-serif, system-ui, sans-serif;
-    --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Noto Sans Mono", "WenQuanYi Micro Hei Mono", Menlo, Consolas, monospace;
+    --ctrl-h: 36px;
+    --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f6f7f9;
+    --bg-glow: rgba(79, 70, 229, 0.06);
+    --panel: #ffffff;
+    --surface: #f8f9fb;
+    --surface-hover: #f1f3f7;
+    --surface-active: #e7ebf2;
+    --input: #ffffff;
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --accent: #4f46e5;
+    --accent-hover: #4338ca;
+    --accent-soft: rgba(79, 70, 229, 0.09);
+    --accent-border: rgba(79, 70, 229, 0.28);
+    --on-accent: #ffffff;
+    --ok: #16a34a;
+    --ok-soft: rgba(22, 163, 74, 0.10);
+    --ok-text: #15803d;
+    --warn: #d97706;
+    --warn-soft: rgba(217, 119, 6, 0.10);
+    --warn-text: #b45309;
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.09);
+    --danger-border: rgba(220, 38, 38, 0.28);
+    --danger-text: #b91c1c;
+    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 12px 28px rgba(15, 23, 42, 0.07);
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html {
     margin: 0;
     min-height: 100%;
-    font-size: 16px;
+    font-size: 15px;
+    background: var(--bg);
     overflow-x: clip;
-    background: var(--paper);
-    color-scheme: light;
     -webkit-text-size-adjust: 100%;
-    scrollbar-color: #d7c4b4 var(--paper);
   }
   body {
     margin: 0;
-    min-height: 100%;
     min-height: 100dvh;
-    overflow-x: clip;
-    background-color: var(--paper);
-    background-image:
-      radial-gradient(880px 420px at -12% -18%, rgba(251, 199, 165, 0.72), transparent 62%),
-      radial-gradient(720px 380px at 112% -12%, rgba(104, 192, 192, 0.38), transparent 58%),
-      radial-gradient(540px 320px at 88% 112%, rgba(72, 21, 98, 0.10), transparent 62%);
-    color: var(--ink);
-    font: 1rem/1.55 var(--font);
+    background-color: var(--bg);
+    background-image: radial-gradient(880px 360px at 50% -120px, var(--bg-glow), transparent 72%);
+    background-repeat: no-repeat;
+    color: var(--text);
+    font: 400 0.9333rem/1.55 var(--font);
+    -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
-  button, input, select, textarea { font: inherit; font-size: 1rem; color: inherit; }
+  button, input, select, textarea { font: inherit; color: inherit; }
   button, a, summary, input, select, textarea { touch-action: manipulation; }
   button { cursor: pointer; }
-  a { color: var(--cyan-deep); font-weight: 700; text-underline-offset: 3px; }
-  ::selection { background: var(--cyan); color: var(--ink); }
-  :focus-visible {
-    outline: 3px solid var(--cyan-deep);
-    outline-offset: 3px;
-  }
+  a { color: var(--accent-hover); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  ::selection { background: var(--accent-soft); color: var(--text); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
-  .shell {
-    width: min(100%, 1120px);
-    margin: 0 auto;
-    padding:
-      max(14px, env(safe-area-inset-top))
-      max(16px, env(safe-area-inset-right))
-      max(32px, env(safe-area-inset-bottom))
-      max(16px, env(safe-area-inset-left));
+
+  /* Top navigation bar */
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    padding-top: env(safe-area-inset-top);
   }
-  .top {
+  .topbar-inner {
+    width: min(100%, 1080px);
+    margin: 0 auto;
+    height: 56px;
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
     display: flex;
-    flex-direction: column;
-    align-items: stretch;
+    align-items: center;
+    justify-content: space-between;
     gap: 12px;
-    margin-bottom: 18px;
   }
   .brand {
-    display: flex;
-    gap: 12px;
+    display: inline-flex;
     align-items: center;
-    min-height: var(--tap);
-    min-width: 0;
-    color: inherit;
+    gap: 10px;
+    color: var(--text);
     text-decoration: none;
+    min-width: 0;
   }
-  .brand strong {
-    display: block;
-    font-size: 1.28rem;
-    font-weight: 800;
-    letter-spacing: -0.03em;
-    line-height: 1.15;
+  .brand:hover { text-decoration: none; }
+  .brand-mark { width: 28px; height: 28px; display: block; flex: none; }
+  .brand-name {
+    font-size: 0.98rem;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    color: var(--text);
   }
-  .brand em {
-    display: block;
-    margin-top: 2px;
-    font-style: normal;
-    color: var(--muted);
-    font-size: 0.92rem;
-    font-weight: 700;
-    line-height: 1.3;
-  }
-  .mark, .login-mark, .empty-mark { display: block; flex: none; }
-  .mark { width: 56px; height: 56px; }
-  .login-mark {
-    width: min(148px, 42vw);
-    height: auto;
-    margin: 2px auto 2px;
-  }
-  .empty-mark { width: 88px; height: 88px; }
   .top-actions {
     display: flex;
-    flex-direction: row;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-  }
-  .top-actions .btn,
-  .top-actions button,
-  .top-actions .who {
-    width: auto;
-    flex: 0 1 auto;
-  }
-  .who {
-    align-self: center;
-    max-width: 100%;
-    color: var(--ink);
-    background: var(--card);
-    border: 2px solid var(--ink);
-    border-radius: 999px;
-    box-shadow: 2px 2px 0 var(--ink);
-    padding: 8px 14px;
-    font-weight: 800;
-    line-height: 1.3;
-    overflow-wrap: anywhere;
-  }
-  .card, .machine, .token {
-    background: var(--card);
-    border: 2px solid var(--ink);
-    border-radius: var(--radius);
-    box-shadow: var(--shadow);
+    gap: 6px;
     min-width: 0;
   }
-  .login-card {
-    width: min(100%, 440px);
-    margin: 8px auto 0;
-    padding: 22px 18px 20px;
+  .nav-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: 0.86rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition: background 120ms ease, color 120ms ease;
   }
-  .login-card h1 {
-    margin: 8px 0 6px;
-    font-size: clamp(1.85rem, 1.45rem + 1.5vw, 2.25rem);
-    font-weight: 800;
-    letter-spacing: -0.03em;
-    line-height: 1.15;
-    text-align: center;
+  .nav-link:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+    text-decoration: none;
   }
-  .login-card .muted {
-    text-align: center;
-    max-width: 34em;
-    margin-inline: auto;
+  .who {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 0.84rem;
+    font-weight: 550;
+    max-width: 180px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  form, .stack { display: grid; gap: 14px; }
-  label {
+  .who-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: none;
+  }
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .icon-btn:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+  .icon-btn svg { width: 15px; height: 15px; }
+
+  /* Shell & main container */
+  .shell {
+    width: min(100%, 1080px);
+    margin: 0 auto;
+    padding:
+      28px
+      max(16px, env(safe-area-inset-right))
+      max(40px, env(safe-area-inset-bottom))
+      max(16px, env(safe-area-inset-left));
+  }
+
+  /* Buttons */
+  .btn, button.btn, a.btn {
+    height: var(--ctrl-h);
+    padding: 0 14px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    font-size: 0.88rem;
+    font-weight: 560;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    white-space: nowrap;
+    text-decoration: none;
+    transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+  }
+  .btn.primary {
+    background: var(--accent);
+    color: var(--on-accent);
+    box-shadow: var(--shadow-sm);
+  }
+  .btn.primary:hover { background: var(--accent-hover); text-decoration: none; }
+  .btn.ghost {
+    background: var(--surface);
+    color: var(--text);
+    border-color: var(--border);
+  }
+  .btn.ghost:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    text-decoration: none;
+  }
+  .btn.subtle {
+    background: transparent;
+    color: var(--text-secondary);
+    border-color: transparent;
+  }
+  .btn.subtle:hover {
+    background: var(--surface-hover);
+    color: var(--text);
+    text-decoration: none;
+  }
+  .btn.danger {
+    background: var(--danger-soft);
+    color: var(--danger-text);
+    border-color: var(--danger-border);
+  }
+  .btn.danger:hover {
+    background: color-mix(in srgb, var(--danger) 20%, transparent);
+  }
+  .btn.sm {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 0.82rem;
+  }
+  button[disabled] { opacity: 0.52; cursor: not-allowed; }
+
+  /* Form controls */
+  label.field-label {
     display: grid;
     gap: 6px;
-    color: var(--ink);
-    font-size: 0.95rem;
-    font-weight: 800;
+    font-size: 0.84rem;
+    font-weight: 550;
+    color: var(--text-secondary);
   }
-  .hint {
-    color: var(--muted);
-    font-size: 0.86rem;
-    font-weight: 700;
-    line-height: 1.35;
-  }
-  .field { display: flex; gap: 8px; align-items: stretch; min-width: 0; }
-  .field input { flex: 1 1 auto; min-width: 0; }
-  .field button { flex: 0 0 auto; width: auto; min-width: 4.75rem; padding-inline: 14px; }
   input, select, textarea {
     width: 100%;
     max-width: 100%;
-    min-height: var(--tap);
-    background-color: var(--field);
-    border: 2px solid var(--ink);
+    height: var(--ctrl-h);
+    padding: 0 12px;
+    background: var(--input);
+    border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
-    padding: 12px 14px;
-    caret-color: var(--cyan-deep);
-    accent-color: var(--cyan-deep);
+    color: var(--text);
+    font-size: 0.9rem;
+    caret-color: var(--accent);
+    transition: border-color 120ms ease, box-shadow 120ms ease;
   }
-  select {
-    appearance: none;
-    padding-right: 42px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpath d='M3 5l4 4 4-4' fill='none' stroke='%23241814' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-    background-repeat: no-repeat;
-    background-position: right 14px center;
-    background-size: 14px 14px;
+  input:focus, select:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
-  input:-webkit-autofill {
-    -webkit-text-fill-color: var(--ink);
-    box-shadow: 0 0 0 1000px var(--field) inset;
-  }
+  input::placeholder, textarea::placeholder { color: var(--text-muted); }
   textarea {
-    min-height: 7.5rem;
     height: auto;
+    min-height: 76px;
+    padding: 10px 12px;
     resize: vertical;
+    font: 0.84rem/1.5 var(--mono);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
-    font: 0.92rem/1.5 var(--mono);
-    background: #fff;
   }
-  button, .btn {
-    border: 2px solid var(--ink);
-    border-radius: var(--radius-sm);
-    padding: 12px 16px;
-    min-height: var(--tap);
-    background: var(--peach);
-    color: var(--ink);
-    font-weight: 800;
-    text-decoration: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    line-height: 1.2;
-    box-shadow: var(--shadow-sm);
-    -webkit-tap-highlight-color: rgba(104, 192, 192, 0.35);
-  }
-  button.ghost, a.ghost {
-    background: var(--card);
-    color: var(--ink);
-    border-color: var(--ink);
-    font-weight: 700;
-    box-shadow: var(--shadow-sm);
-  }
-  button.danger {
-    background: var(--danger-fill);
-    color: var(--mouth-ink);
-    border-color: var(--ink);
-    box-shadow: var(--shadow-sm);
-  }
-  button:active, .btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
-  button[disabled] { opacity: 0.55; cursor: progress; transform: none; }
-  .workspace { display: grid; gap: 26px; min-width: 0; }
-  .section { margin: 0; min-width: 0; }
-  .section-head {
+  .pass-wrap {
     display: flex;
-    flex-direction: row;
+    gap: 6px;
+    align-items: stretch;
+  }
+  .pass-wrap input { flex: 1 1 auto; min-width: 0; }
+  .pass-wrap .btn { flex: 0 0 auto; min-width: 64px; }
+
+  /* Login screen */
+  body:has(#login-view:not([hidden])) .topbar { background: transparent; border-bottom-color: transparent; }
+  .login-wrap {
+    min-height: calc(100dvh - 140px);
+    display: grid;
+    place-items: center;
+    padding: 12px 0 32px;
+  }
+  .login-card {
+    width: min(100%, 380px);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 32px 28px 28px;
+    box-shadow: var(--shadow-card);
+  }
+  .login-head {
+    display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 4px;
+    text-align: center;
+    gap: 10px;
+    margin-bottom: 24px;
   }
-  .section-head .ghost { width: auto; padding-inline: 16px; }
-  h2 {
+  .login-mark { width: 44px; height: 44px; display: block; }
+  .login-card h1 {
     margin: 0;
-    font-size: clamp(1.35rem, 1.15rem + 0.7vw, 1.6rem);
-    font-weight: 800;
-    letter-spacing: -0.02em;
-    line-height: 1.2;
+    font-size: 1.35rem;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
   }
-  .muted { color: var(--muted); margin: 6px 0 0; }
-  .muted:empty { display: none; }
+  .login-sub {
+    margin: 0;
+    font-size: 0.87rem;
+    color: var(--text-secondary);
+  }
+  #login-form { display: grid; gap: 15px; }
+  #login-btn { width: 100%; height: 40px; margin-top: 4px; font-size: 0.92rem; }
+
+  /* Alerts */
   .error {
-    color: var(--mouth-ink);
-    background: var(--mouth-soft);
-    border: 2px solid var(--mouth-ink);
-    border-radius: var(--radius-sm);
-    padding: 12px 14px;
     margin: 0;
-    font-weight: 700;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--danger-soft);
+    border: 1px solid var(--danger-border);
+    color: var(--danger-text);
+    font-size: 0.86rem;
+    font-weight: 500;
     overflow-wrap: anywhere;
   }
   .error:empty { display: none; }
-  .cards { display: grid; gap: 14px; margin-top: 12px; min-width: 0; align-items: stretch; }
-  .machine, .token {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    height: 100%;
-    padding: 16px;
+  .muted { color: var(--text-secondary); margin: 0; font-size: 0.87rem; }
+  .muted:empty { display: none; }
+
+  /* Workspace */
+  .workspace {
+    display: grid;
+    gap: 20px;
+    min-width: 0;
   }
-  .machine > *, .token > * { min-width: 0; max-width: 100%; }
-  .machine h3, .token strong {
-    margin: 0;
-    font-size: 1.12rem;
-    font-weight: 800;
-    line-height: 1.3;
-    letter-spacing: -0.02em;
-    overflow-wrap: anywhere;
-  }
-  .pills { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    border: 2px solid var(--ink);
-    border-radius: 999px;
-    padding: 3px 10px;
-    font-size: 0.82rem;
-    font-weight: 800;
-    line-height: 1.35;
-    background: var(--offline-bg);
-    color: var(--offline-ink);
-  }
-  .pill.online { background: var(--cyan); color: var(--ink); }
-  .pill.offline { background: var(--offline-bg); color: var(--offline-ink); }
-  .pill.access { background: var(--fur); color: var(--ink); }
-  .pill.pending { background: var(--lilac-soft); color: var(--pending-ink); }
-  .pill.revoked, .pill.expired, .pill.used { background: var(--danger-fill); color: var(--mouth-ink); }
-  .row {
+  .page-head {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .page-title-group {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .page-title-group h2 {
+    margin: 0;
+    font-size: 1.35rem;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    line-height: 1.2;
+  }
+  .stat-meta {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
+  }
+  .search-box {
+    position: relative;
+    width: 210px;
+  }
+  .search-box svg {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+    pointer-events: none;
+  }
+  .search-box input {
+    height: 34px;
+    padding-left: 31px;
+    padding-right: 10px;
+    background: var(--panel);
+    border-color: var(--border);
+    font-size: 0.85rem;
+  }
+  .seg {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: var(--radius-sm);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .seg button {
+    height: 28px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 0.82rem;
+    font-weight: 550;
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .seg button:hover { color: var(--text); }
+  .seg button[aria-pressed="true"] {
+    background: var(--surface-active);
+    color: var(--text);
+  }
+
+  /* Enroll panel (on-demand clean drawer card) */
+  .enroll-panel {
+    background: var(--panel);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-lg);
+    padding: 20px;
+    display: grid;
+    gap: 16px;
+    box-shadow: var(--shadow-card);
+  }
+  .enroll-head {
+    display: flex;
     align-items: flex-start;
     justify-content: space-between;
+    gap: 12px;
   }
-  .token .row { width: 100%; }
-  .token strong { flex: 1 1 8rem; min-width: 0; }
-  .row .pills { margin-top: 0; }
-  .facts {
-    display: block;
+  .enroll-head h3 {
     margin: 0;
-    color: var(--muted);
-    font-size: 0.95rem;
-    line-height: 1.45;
-    overflow-wrap: anywhere;
+    font-size: 1rem;
+    font-weight: 620;
+    letter-spacing: -0.015em;
   }
-  .facts span { overflow-wrap: anywhere; }
-  .machine > button, .token > button { width: 100%; margin-top: auto; }
-  .segment { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .segment button {
-    width: 100%;
-    padding-inline: 8px;
-    background: var(--card);
-    color: var(--ink);
-    border-color: var(--ink);
-    box-shadow: var(--shadow-sm);
-    font-weight: 700;
+  .enroll-head p {
+    margin: 3px 0 0;
+    font-size: 0.84rem;
+    color: var(--text-secondary);
   }
-  .segment button[aria-pressed="true"] {
-    background: var(--cyan);
-    color: var(--ink);
-    border-color: var(--ink);
-    box-shadow: var(--shadow-sm);
+  .enroll-grid {
+    display: grid;
+    grid-template-columns: minmax(180px, 1.8fr) minmax(96px, 0.7fr) minmax(96px, 0.7fr) auto;
+    gap: 10px;
+    align-items: end;
   }
-  .segment button[aria-pressed="false"] {
-    background: var(--card);
-    color: var(--ink);
-  }
-  .enroll {
-    padding: 28px 16px 16px;
-    background-color: var(--card);
-    background-image:
-      linear-gradient(var(--peach), var(--peach)),
-      linear-gradient(var(--tail), var(--tail)),
-      linear-gradient(var(--cyan), var(--cyan));
-    background-repeat: no-repeat;
-    background-size: 48% 12px, 24% 12px, 100% 12px;
-    background-position: left top, right top, left top;
-  }
-  .enroll > .muted { margin-top: 8px; }
-  .enroll a { display: inline-flex; align-items: center; min-height: 44px; }
-  #access-hint {
-    margin: 0;
-    padding: 10px 12px;
-    border: 2px solid var(--ink);
-    border-radius: 14px;
-    background: var(--cyan-soft);
-    color: var(--ink);
-    font-weight: 700;
-  }
-  #access-hint:empty { display: none; }
-  .grid-2 { display: grid; gap: 14px; }
   #enroll-out {
     display: grid;
     gap: 12px;
-    margin-top: 2px;
     padding-top: 14px;
-    border-top: 2px dashed rgba(36, 24, 20, 0.45);
+    border-top: 1px solid var(--border);
   }
-  details {
-    background: var(--paper);
-    border: 2px solid var(--ink);
-    border-radius: var(--radius-sm);
-    padding: 0 14px 12px;
+  .enroll-out-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
-  summary {
-    min-height: var(--tap);
+  .enroll-qr-box {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+    padding: 0 14px;
+  }
+  .enroll-qr-box summary {
+    padding: 10px 0;
+    cursor: pointer;
+    font-size: 0.86rem;
+    font-weight: 560;
+    color: var(--text-secondary);
+    list-style: none;
     display: flex;
     align-items: center;
-    cursor: pointer;
-    font-weight: 800;
+    justify-content: space-between;
   }
-  #qr { display: flex; justify-content: center; margin-top: 8px; }
+  .enroll-qr-box summary::-webkit-details-marker { display: none; }
+  .enroll-qr-box[open] summary { color: var(--text); }
+  .enroll-qr-body {
+    padding: 0 0 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+  }
   #qr svg, #qr img {
-    width: min(220px, 100%);
+    display: block;
+    width: 152px;
     height: auto;
-    background: #fff;
-    border: 2px solid var(--ink);
-    border-radius: var(--radius-sm);
+    background: #ffffff;
+    border-radius: 8px;
     padding: 8px;
   }
-  .empty, .empty-note, .loading-card {
-    margin: 0;
-    padding: 22px 16px;
-    border: 2px dashed var(--ink);
-    border-radius: var(--radius);
-    color: var(--muted);
-    background: rgba(255, 253, 251, 0.72);
-    box-shadow: none;
-  }
-  .empty {
-    display: grid;
-    justify-items: center;
-    gap: 8px;
-    text-align: center;
-    color: var(--ink);
-  }
-  .empty p { margin: 0; max-width: 36ch; color: var(--muted); }
-  .loading-card {
-    display: grid;
-    place-items: center;
-    min-height: 112px;
-    text-align: center;
-    font-weight: 700;
-  }
-  .card-error { margin-top: 4px; }
-  .actions {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-    margin-top: auto;
-  }
-  .actions button {
-    width: 100%;
-    padding-inline: 6px;
-    font-size: 0.92rem;
-  }
-  .actions.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .actions.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .actions button.is-blocked {
-    background: var(--offline-bg);
-    color: var(--offline-ink);
-    box-shadow: none;
-  }
-  .pill.view-only {
-    height: 24px;
-    padding: 0 10px 0 6px;
-    gap: 4px;
-    background: var(--cyan-soft);
-    color: var(--ink);
-    box-shadow: none;
-    font-size: 0.78rem;
-  }
-  .pill.view-only svg { width: 14px; height: 14px; flex: none; }
-  .actions button .spin {
-    width: 16px;
-    height: 16px;
-    margin-right: 6px;
-    border: 2px solid currentColor;
-    border-right-color: transparent;
-    border-radius: 50%;
-    flex: none;
-  }
-  @media (max-width: 359px) {
-    .actions:not(.two) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .actions:not(.two) button[data-action="desktop"] { grid-column: 1 / -1; }
-  }
-  body.in-session .top,
-  body.in-session #app-view { display: none; }
-  body.in-session {
-    height: 100dvh;
+
+  /* Machine list panel */
+  .list-panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
     overflow: hidden;
   }
-  body.in-session .shell {
-    width: min(100%, 1120px);
-    height: 100dvh;
-    max-height: 100dvh;
-    min-height: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  .list-head {
+    display: grid;
+    grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 0.9fr) 154px;
+    gap: 12px;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
   }
-
-
-
-
-
-
-
-
-
-
-  .file-tools { flex-wrap: wrap; }
-  .file-row {
+  .machine-wrap {
+    border-bottom: 1px solid var(--border);
+  }
+  .machine-wrap:last-child { border-bottom: 0; }
+  .machine {
+    display: grid;
+    grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(0, 0.9fr) 154px;
+    gap: 12px;
+    align-items: center;
+    padding: 13px 18px;
+    transition: background 110ms ease;
+    cursor: pointer;
+  }
+  .machine:hover { background: var(--surface-hover); }
+  .machine.is-offline .m-name { color: var(--text-secondary); }
+  .m-id {
     display: flex;
     align-items: center;
-    gap: 8px;
-    width: 100%;
+    gap: 11px;
     min-width: 0;
-    background: transparent;
-    border: 0;
-    box-shadow: none;
-    padding: 0;
   }
-  .file-row > button:first-child {
-    flex: 1 1 auto;
-    justify-content: space-between;
-    text-align: left;
-  }
-  .file-row .name {
-    flex: 1;
-    min-width: 0;
-    overflow-wrap: anywhere;
-    font-weight: 800;
-  }
-  .file-row .size {
-    color: var(--muted);
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
     flex: none;
+    background: var(--text-muted);
   }
-  .file-editor {
-    flex: 1 1 auto;
-    min-height: 160px;
+  .dot.online {
+    background: var(--ok);
+    box-shadow: 0 0 0 3px var(--ok-soft);
+  }
+  .m-title-col { min-width: 0; }
+  .m-name-row {
     display: flex;
-    flex-direction: column;
-    gap: 8px;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
   }
-  .file-editor textarea {
-    flex: 1 1 auto;
-    min-height: 0;
-    font: 0.92rem/1.45 var(--mono);
+  .m-name {
+    margin: 0;
+    font-size: 0.94rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  @media (prefers-reduced-motion: reduce) {
-  
+  .m-sub {
+    margin-top: 1px;
+    font: 0.78rem/1.35 var(--mono);
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  body:has(#login-view:not([hidden])) .shell {
-    min-height: 100dvh;
+  .m-sys {
     display: flex;
-    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+    font-size: 0.84rem;
+    color: var(--text-secondary);
   }
-  body:has(#login-view:not([hidden])) main {
-    flex: 1;
+  .m-status {
     display: flex;
-    flex-direction: column;
-    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.83rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
-  body:has(#login-view:not([hidden])) .login-card {
-    margin-top: 4px;
-    margin-bottom: 8px;
+  .m-status.online { color: var(--ok-text); font-weight: 550; }
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: 999px;
+    font-size: 0.73rem;
+    font-weight: 560;
+    background: var(--surface-active);
+    color: var(--text-secondary);
+    border: 1px solid var(--border);
+    white-space: nowrap;
   }
-  @media (min-width: 640px) {
-    .grid-2 { grid-template-columns: 1fr 1fr; }
-    .login-card { padding: 28px 26px 24px; }
+  .tag.online { background: var(--ok-soft); color: var(--ok-text); border-color: transparent; }
+  .tag.pending { background: var(--accent-soft); color: var(--accent-hover); border-color: transparent; }
+  .tag.expired, .tag.revoked, .tag.used { background: var(--surface); color: var(--text-muted); }
+  .m-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    justify-content: flex-end;
   }
-  @media (min-width: 720px) {
-    .top {
-      flex-direction: row;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 22px;
-    }
-    .top-actions { justify-content: flex-end; width: auto; }
+  .m-detail {
+    padding: 12px 18px 14px 37px;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 10px 18px;
+    font-size: 0.82rem;
   }
-  @media (min-width: 800px) {
-    .shell {
-      padding-top: max(22px, env(safe-area-inset-top));
-      padding-left: max(28px, env(safe-area-inset-left));
-      padding-right: max(28px, env(safe-area-inset-right));
-    }
+  .m-kv { min-width: 0; }
+  .m-kv dt {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin-bottom: 2px;
   }
-  @media (min-width: 900px) {
-    .workspace {
-      grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
+  .m-kv dd {
+    margin: 0;
+    color: var(--text-secondary);
+    font-family: var(--mono);
+    font-size: 0.79rem;
+    overflow-wrap: anywhere;
+  }
+
+  /* Empty / loading states */
+  .empty-state {
+    padding: 48px 20px;
+    display: grid;
+    justify-items: center;
+    text-align: center;
+    gap: 10px;
+    color: var(--text-secondary);
+  }
+  .empty-mark { width: 44px; height: 44px; opacity: 0.85; }
+  .empty-state p { margin: 0; max-width: 38ch; font-size: 0.9rem; }
+
+  /* Tokens section */
+  .tokens-section {
+    display: grid;
+    gap: 10px;
+  }
+  .section-subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .section-subhead h3 {
+    margin: 0;
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+  }
+  .token-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 16px;
+    padding: 11px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  .token-row:last-child { border-bottom: 0; }
+  .token-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .token-name {
+    font-weight: 580;
+    font-size: 0.9rem;
+    color: var(--text);
+  }
+  .token-meta {
+    font-size: 0.82rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  details.token-history {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  details.token-history summary {
+    padding: 11px 16px;
+    cursor: pointer;
+    font-size: 0.85rem;
+    font-weight: 550;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    list-style: none;
+    user-select: none;
+  }
+  details.token-history summary::-webkit-details-marker { display: none; }
+  details.token-history summary:hover { background: var(--surface-hover); color: var(--text); }
+  details.token-history .history-body {
+    border-top: 1px solid var(--border);
+  }
+  .chev {
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+    transition: transform 150ms ease;
+  }
+  details[open] > summary .chev { transform: rotate(180deg); }
+
+  /* Subtle boundary footer */
+  .boundary-foot {
+    margin-top: 8px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+    font-size: 0.79rem;
+    color: var(--text-muted);
+  }
+  .boundary-foot p { margin: 0; }
+
+  /* Responsive */
+  @media (max-width: 780px) {
+    .enroll-grid { grid-template-columns: 1fr 1fr; }
+    .enroll-grid label:first-child { grid-column: 1 / -1; }
+    .enroll-grid #machine-add { grid-column: 1 / -1; }
+    .list-head { display: none; }
+    .machine {
+      grid-template-columns: minmax(0, 1fr) auto;
       grid-template-areas:
-        "machines enroll"
-        "tokens enroll";
-      align-items: start;
-      column-gap: 22px;
-      row-gap: 26px;
+        "id actions"
+        "sys status";
+      gap: 6px 10px;
+      padding: 13px 14px;
     }
-    .machines { grid-area: machines; }
-    .tokens { grid-area: tokens; }
-    .enroll {
-      grid-area: enroll;
-      position: sticky;
-      top: max(16px, env(safe-area-inset-top));
-      max-height: calc(100vh - 32px);
-      max-height: calc(100dvh - 32px);
-      overflow: auto;
+    .m-id { grid-area: id; }
+    .m-actions { grid-area: actions; }
+    .m-sys { grid-area: sys; padding-left: 19px; font-size: 0.8rem; }
+    .m-status { grid-area: status; justify-content: flex-end; font-size: 0.8rem; }
+    .m-detail { padding-left: 14px; }
+    .search-box { width: 100%; flex: 1 1 180px; }
+    .nav-link.hide-sm { display: none; }
+  }
+  @media (max-width: 560px) {
+    .nav-link { display: none; }
+    .who { max-width: 112px; padding: 0 9px; font-size: 0.8rem; }
+  }
+  .foot-links { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .foot-links a { color: var(--text-muted); white-space: nowrap; }
+  .foot-links a:hover { color: var(--text); }
+  @media (pointer: coarse), (max-width: 520px) {
+    #login-btn, #machine-add, .pass-wrap input, #login-user {
+      min-height: var(--tap);
     }
-    .cards { grid-template-columns: 1fr 1fr; }
-  }
-  @media (min-width: 900px) and (max-width: 1180px) {
-    .cards { grid-template-columns: 1fr; }
-  }
-  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-    button:hover, .btn:hover { transform: translate(-1px, -1px); box-shadow: 5px 5px 0 var(--ink); }
-    button:active, .btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
-    .actions button.is-blocked:hover {
-      transform: none;
-      box-shadow: none;
-    }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .login-mark { animation: bob 3.2s ease-in-out infinite alternate; }
-    button, .btn { transition: transform 120ms ease, box-shadow 120ms ease; }
-    .actions button .spin { animation: spin 0.8s linear infinite; }
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @keyframes bob {
-    from { transform: translateY(0) rotate(-2deg); }
-    to { transform: translateY(-6px) rotate(2deg); }
   }
   @media (prefers-reduced-motion: reduce) {
-    .login-mark, .actions button .spin { animation: none; }
-    button, .btn { transition: none; }
-    html { scroll-behavior: auto; }
-  }
-  @media (prefers-contrast: more) {
-    .card, .machine, .token, button, .btn, input, select, textarea, .pill, .who, details {
-      border-width: 3px;
-    }
+    *, *::before, *::after { transition: none !important; animation: none !important; }
   }
 </style>
 </head>
 <body>
 <svg class="sprite" viewBox="0 0 128 128" aria-hidden="true">
   <symbol id="octopus" viewBox="0 0 128 128">
-    <rect x="2" y="2" width="124" height="124" rx="38" fill="#241814"/>
-    <rect x="7" y="7" width="114" height="114" rx="34" fill="#fffaf4"/>
-    <g fill="none" stroke-linecap="round">
-      <g stroke="#241814" stroke-width="16">
-        <path d="M56 72 C40 80, 32 94, 40 108"/>
-        <path d="M64 76 C56 92, 54 102, 62 110"/>
-        <path d="M74 78 C74 96, 78 104, 84 110"/>
-        <path d="M86 74 C98 86, 104 96, 96 108"/>
-        <path d="M94 66 C106 72, 108 84, 100 96"/>
-        <path d="M52 66 C38 56, 34 46, 42 36"/>
-      </g>
-      <g stroke="#68c0c0" stroke-width="11">
-        <path d="M56 72 C40 80, 32 94, 40 108"/>
-        <path d="M64 76 C56 92, 54 102, 62 110"/>
-        <path d="M74 78 C74 96, 78 104, 84 110"/>
-        <path d="M86 74 C98 86, 104 96, 96 108"/>
-        <path d="M94 66 C106 72, 108 84, 100 96"/>
-        <path d="M52 66 C38 56, 34 46, 42 36"/>
-      </g>
-      <g stroke="#e7f7f6" stroke-width="3.2">
-        <path d="M56 76 C44 84, 38 96, 44 106"/>
-        <path d="M66 82 C60 94, 60 102, 66 108"/>
-        <path d="M76 84 C78 96, 80 104, 84 108"/>
-        <path d="M86 78 C96 88, 100 96, 96 104"/>
-      </g>
-    </g>
-    <path d="M74 32c16 0 30 12 30 28 0 14-10 26-24 28-16 2-32-8-34-24-2-16 12-32 28-32z" fill="#68c0c0" stroke="#241814" stroke-width="3" stroke-linejoin="round"/>
-    <ellipse cx="78" cy="66" rx="15" ry="10" fill="#9ed9d6"/>
-    <ellipse cx="64" cy="52" rx="9" ry="11" fill="#fff" stroke="#241814" stroke-width="2.2"/>
-    <ellipse cx="88" cy="52" rx="9" ry="11" fill="#fff" stroke="#241814" stroke-width="2.2"/>
-    <circle cx="65" cy="50" r="3" fill="#241814"/>
-    <circle cx="89.5" cy="49" r="3" fill="#241814"/>
-    <circle cx="63.8" cy="48.4" r="1.1" fill="#fff"/>
-    <circle cx="88.2" cy="47.4" r="1.1" fill="#fff"/>
-    <path d="M97 58c1.6 4.2 2.2 7.2.8 10.2a3.3 3.3 0 1 1-4.6-.2c-.2-2.8.8-6.2 2.4-10z" fill="#f7fbff" stroke="#241814" stroke-width="1.5" stroke-linejoin="round"/>
-    <ellipse cx="76" cy="68" rx="6.5" ry="8.2" fill="#f08a8c" stroke="#241814" stroke-width="2"/>
-    <ellipse cx="76" cy="69.5" rx="3.4" ry="4.4" fill="#e06d78"/>
-    <g stroke="#241814" stroke-width="2.3">
-      <circle cx="40" cy="32" r="8" fill="#dfe3e6"/>
-      <circle cx="40" cy="32" r="4.1" fill="#fffaf4" stroke="#9aa3ab" stroke-width="1.4"/>
-      <circle cx="51" cy="23" r="8" fill="#eceff1"/>
-      <circle cx="51" cy="23" r="4.1" fill="#fffaf4" stroke="#9aa3ab" stroke-width="1.4"/>
-    </g>
+    <defs>
+      <linearGradient id="al-grad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#818cf8"/>
+        <stop offset="100%" stop-color="#38bdf8"/>
+      </linearGradient>
+    </defs>
+    <rect x="4" y="4" width="120" height="120" rx="30" fill="#10131a" stroke="#283044" stroke-width="4"/>
+    <path d="M64 26c-18.5 0-32 13.6-32 30.4 0 10.6 6.2 18.8 14.8 22.8l-9 17.6M56 80l-3.6 19.6M72 80l3.6 19.6M81.2 79.2l9 17.6M96 56.4C96 39.6 82.5 26 64 26z" fill="none" stroke="url(#al-grad)" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="52.5" cy="54" r="4.6" fill="#f3f5f8"/>
+    <circle cx="75.5" cy="54" r="4.6" fill="#f3f5f8"/>
+    <circle cx="37.8" cy="96.8" r="4.5" fill="#38bdf8"/>
+    <circle cx="90.2" cy="96.8" r="4.5" fill="#818cf8"/>
   </symbol>
 </svg>
 <template id="empty-mark">
-  <svg class="empty-mark" width="80" height="80" viewBox="0 0 128 128" aria-hidden="true"><use href="#octopus"/></svg>
+  <svg class="empty-mark" width="44" height="44" viewBox="0 0 128 128" aria-hidden="true"><use href="#octopus"/></svg>
 </template>
-<div class="shell">
-  <header class="top">
-    <a class="brand" href="/">
-      <svg class="mark" width="56" height="56" viewBox="0 0 128 128" aria-hidden="true"><use href="#octopus"/></svg>
-      <span>
-        <strong>agentlink</strong>
-        <em>your machines</em>
-      </span>
-    </a>
-    <div class="top-actions" id="session-bar" hidden>
-      <span class="who" id="session-user"></span>
-      <a class="ghost btn" href="/download/agentlink.apk">Android app</a>
-      <button class="ghost" id="logout-btn" type="button">Log out</button>
-    </div>
-  </header>
 
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="/">
+      <svg class="brand-mark" width="28" height="28" viewBox="0 0 128 128" aria-hidden="true"><use href="#octopus"/></svg>
+      <span class="brand-name">agentlink</span>
+    </a>
+    <div class="top-actions">
+      <div class="top-actions" id="session-bar" hidden>
+        <a class="nav-link hide-sm" href="/audit" id="nav-audit">Audit</a>
+        <a class="nav-link" href="/download/agentlink.apk" id="nav-apk">Android APK</a>
+        <span class="who"><span class="who-dot"></span><span id="session-user"></span></span>
+        <button class="btn subtle sm" id="logout-btn" type="button">Log out</button>
+      </div>
+      <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle theme">
+        <svg id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>
+        </svg>
+        <svg id="icon-moon" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<div class="shell">
   <main>
-    <section id="login-view" class="card login-card">
-      <svg class="login-mark" width="132" height="132" viewBox="0 0 128 128" aria-hidden="true"><use href="#octopus"/></svg>
-      <h1>Sign in</h1>
-      <p class="muted">Same account as the Android app.</p>
-      <form id="login-form">
-        <label>Username
-          <input id="login-user" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Account name" required>
-          <span class="hint">The name you use on the relay.</span>
-        </label>
-        <label>Password
-          <span class="field">
-            <input id="login-pass" name="password" type="password" autocomplete="current-password" required>
-            <button id="toggle-pass" type="button" class="ghost" aria-pressed="false" aria-controls="login-pass">Show</button>
-          </span>
-          <span class="hint">Password for that account.</span>
-        </label>
-        <label id="login-totp-field" hidden>Authenticator code
-          <input id="login-totp" name="totp" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" placeholder="6-digit code">
-          <span class="hint">The server asked for this code.</span>
-        </label>
-        <button id="login-btn" type="submit">Log in</button>
-        <p id="login-status" class="error" role="alert"></p>
-      </form>
-      <noscript><p class="error">This page needs JavaScript to sign in.</p></noscript>
-    </section>
+    <div class="login-wrap" id="login-view">
+      <section class="login-card">
+        <div class="login-head">
+          <svg class="login-mark" width="44" height="44" viewBox="0 0 128 128" aria-hidden="true"><use href="#octopus"/></svg>
+          <h1 id="login-title">Sign in</h1>
+          <p class="login-sub" id="login-sub">Sign in to your agentlink relay.</p>
+        </div>
+        <form id="login-form">
+          <label class="field-label">
+            <span id="lbl-user">Username</span>
+            <input id="login-user" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Username" required>
+          </label>
+          <label class="field-label">
+            <span id="lbl-pass">Password</span>
+            <span class="pass-wrap">
+              <input id="login-pass" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required>
+              <button id="toggle-pass" type="button" class="btn ghost" aria-pressed="false" aria-controls="login-pass">Show</button>
+            </span>
+          </label>
+          <label class="field-label" id="login-totp-field" hidden>
+            <span id="lbl-totp">Authenticator code</span>
+            <input id="login-totp" name="totp" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" placeholder="6-digit code">
+          </label>
+          <button id="login-btn" class="btn primary" type="submit">Log in</button>
+          <p id="login-status" class="error" role="alert"></p>
+        </form>
+        <noscript><p class="error">This page needs JavaScript to sign in.</p></noscript>
+      </section>
+    </div>
 
     <div id="app-view" class="workspace" hidden>
-      <section class="section machines">
-        <div class="section-head">
+      <div class="page-head">
+        <div class="page-title-group">
           <h2 id="machines-title" tabindex="-1">Machines</h2>
-          <button class="ghost" id="refresh-btn" type="button">Refresh</button>
+          <span id="machine-meta" class="stat-meta" role="status"></span>
         </div>
-        <p id="machine-meta" class="muted" role="status"></p>
-        <p id="trust-note" class="error" role="alert" hidden></p>
-        <p class="muted">Node ids are pinned in this browser after the first visit. A name that changes id is a different key. A CA-only relay certificate does not pin that mapping. The CLI uses AGENTLINK_RELAY_PIN for an optional SPKI or leaf pin.</p>
-        <p id="list-error" class="error" role="alert"></p>
-        <div id="node-list" class="cards"></div>
-      </section>
+        <div class="toolbar">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+            <input id="machine-search" type="search" placeholder="Filter machines…" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="seg" role="group" aria-label="Filter by status">
+            <button type="button" data-filter="all" aria-pressed="true" id="filter-all">All</button>
+            <button type="button" data-filter="online" aria-pressed="false" id="filter-online">Online</button>
+            <button type="button" data-filter="offline" aria-pressed="false" id="filter-offline">Offline</button>
+          </div>
+          <button class="btn ghost sm" id="refresh-btn" type="button" style="height:34px">Refresh</button>
+          <button class="btn primary sm" id="toggle-enroll-btn" type="button" style="height:34px" aria-expanded="false">+ Enroll</button>
+        </div>
+      </div>
 
-      <section class="section card enroll">
-        <h2>Enroll a machine</h2>
-        <p class="muted">Creates a token and one command. On the new machine that command downloads agentlink, installs it, starts it, and signs it in.</p>
-        <div class="stack">
-          <label>Name
+      <p id="trust-note" class="error" role="alert" hidden></p>
+      <p id="list-error" class="error" role="alert"></p>
+
+      <section id="enroll-panel" class="enroll-panel" hidden>
+        <div class="enroll-head">
+          <div>
+            <h3 id="enroll-heading">Enroll a machine</h3>
+            <p id="enroll-sub">Generate a one-step install command that downloads, installs, and links the node.</p>
+          </div>
+          <button class="icon-btn" id="close-enroll-btn" type="button" aria-label="Close enrollment panel">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="enroll-grid">
+          <label class="field-label">
+            <span id="lbl-mname">Machine name</span>
             <input id="machine-name" placeholder="laptop" autocomplete="off" autocapitalize="words">
           </label>
-          <label>Minutes
+          <label class="field-label">
+            <span id="lbl-mttl">Expires (min)</span>
             <input id="machine-ttl" type="number" inputmode="numeric" min="1" max="10080" value="15">
           </label>
-          <p id="access-note" class="muted">This page enrolls machines and lists them. Shell, files, and desktop are not available in the browser. Control a machine from a sealed client after this node has a grant for that client's key.</p>
-          <label>Uses
+          <label class="field-label">
+            <span id="lbl-muses">Uses</span>
             <input id="machine-uses" type="number" inputmode="numeric" min="1" max="1000" value="1">
           </label>
-          <button id="machine-add" type="button">Create install command</button>
-          <p id="enroll-error" class="error" role="alert"></p>
-          <div id="enroll-out" hidden>
-            <div class="segment" role="group" aria-label="Install command platform">
+          <button id="machine-add" class="btn primary" type="button">Create command</button>
+        </div>
+        <p id="enroll-error" class="error" role="alert"></p>
+        <div id="enroll-out" hidden>
+          <div class="enroll-out-head">
+            <div class="seg" role="group" aria-label="Install command platform">
               <button type="button" id="platform-unix" data-platform="unix" aria-pressed="true">Linux / macOS</button>
               <button type="button" id="platform-windows" data-platform="windows" aria-pressed="false">Windows</button>
             </div>
-            <label>Install command
-              <textarea id="install-command" readonly spellcheck="false"></textarea>
-            </label>
-            <button id="copy-command" type="button">Copy command</button>
-            <p id="enroll-note" class="muted"></p>
-            <details>
-              <summary>Phone instead</summary>
-              <p class="muted">Install the app, then scan this code. It carries the same enrollment token.</p>
-              <p><a href="/download/agentlink.apk">Download agentlink.apk</a></p>
-              <div id="qr"></div>
-            </details>
+            <button id="copy-command" class="btn ghost sm" type="button">Copy command</button>
           </div>
+          <textarea id="install-command" readonly spellcheck="false" rows="3"></textarea>
+          <p id="enroll-note" class="muted"></p>
+          <details class="enroll-qr-box">
+            <summary>
+              <span id="lbl-phone-qr">Pair an Android phone instead</span>
+              <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </summary>
+            <div class="enroll-qr-body">
+              <div id="qr"></div>
+              <div>
+                <p class="muted" id="lbl-phone-desc">Install the app and scan this QR code to enroll with the same token.</p>
+                <p style="margin:8px 0 0"><a href="/download/agentlink.apk" id="lbl-dl-apk">Download agentlink.apk</a></p>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
-      <section class="section tokens">
-        <h2>Enrollment tokens</h2>
-        <div id="token-list" class="cards"></div>
+      <section class="list-panel" aria-label="Machines">
+        <div class="list-head" id="list-head" hidden>
+          <span id="col-machine">Machine</span>
+          <span id="col-system">System</span>
+          <span id="col-status">Status</span>
+          <span id="col-actions" style="text-align:right">Actions</span>
+        </div>
+        <div id="node-list"></div>
       </section>
-    </div>
 
+      <section class="tokens-section" id="tokens-section">
+        <div id="token-list"></div>
+      </section>
+
+      <footer class="boundary-foot">
+        <p id="access-note">Shell, files, and desktop are not available in the browser — connect using the desktop controller, CLI, or Android app.</p>
+        <div class="foot-links">
+          <a href="/audit" id="foot-audit">Audit</a>
+          <a href="/download/agentlink.apk" id="foot-apk">Android APK</a>
+          <span id="pin-note">Node IDs are TOFU-pinned in this browser.</span>
+        </div>
+      </footer>
+    </div>
   </main>
 </div>
+
 <script>
 (function () {
   let source = null;
   let poll = 0;
   let issued = null;
+  let lastData = null;
+  let currentUser = "";
+  let filterStatus = "all";
+  let searchQuery = "";
+  let expandedNodes = new Set();
   let restoredFocus = false;
+  let platform = "unix";
+  let enrollOpenedByUser = false;
+
   const ZH = (navigator.language || "").toLowerCase().startsWith("zh");
   const COPY = {
     en: {
+      "nav.audit": "Audit",
+      "nav.apk": "Android APK",
+      "nav.logout": "Log out",
+      "login.title": "Sign in",
+      "login.sub": "Sign in to your agentlink relay.",
+      "login.user": "Username",
+      "login.pass": "Password",
+      "login.totp": "Authenticator code",
+      "login.show": "Show",
+      "login.hide": "Hide",
+      "login.btn": "Log in",
+      "login.busy": "Signing in…",
+      "machines.title": "Machines",
+      "machines.search": "Filter machines…",
+      "filter.all": "All",
+      "filter.online": "Online",
+      "filter.offline": "Offline",
+      "btn.refresh": "Refresh",
+      "btn.enroll": "+ Enroll",
+      "btn.copyId": "Copy ID",
+      "btn.copied": "Copied",
+      "btn.guide": "Guide",
+      "btn.revoke": "Revoke",
+      "col.machine": "Machine",
+      "col.system": "System",
+      "col.status": "Status",
+      "col.actions": "Actions",
+      "enroll.heading": "Enroll a machine",
+      "enroll.sub": "Generate a one-step install command that downloads, installs, and links the node.",
+      "enroll.name": "Machine name",
+      "enroll.ttl": "Expires (min)",
+      "enroll.uses": "Uses",
+      "enroll.create": "Create command",
+      "enroll.copy": "Copy command",
+      "enroll.phoneQr": "Pair an Android phone instead",
+      "enroll.phoneDesc": "Install the app and scan this QR code to enroll with the same token.",
+      "enroll.dlApk": "Download agentlink.apk",
       "card.headless": "Headless",
-      "card.headlessNote": "Headless · shell & files only.",
-      "card.offline": "Offline · last seen {time}.",
-      "card.guide": "Guide",
-      "card.guideCopied": "Copied",
+      "card.desktop": "Desktop",
+      "card.online": "Online",
+      "card.offline": "Offline",
+      "card.empty": "No machines yet. Click “+ Enroll” to generate an install command.",
+      "card.noMatch": "No machines match your filter.",
+      "card.loading": "Loading machines…",
+      "tokens.active": "Active enrollment tokens",
+      "tokens.history": "Past enrollment tokens ({n})",
+      "tokens.uses": "{left} / {max} uses left",
+      "tokens.expires": "expires {time}",
       "aria.guide": "Open the documentation-only guide for {node}.",
+      "foot.boundary": "Shell, files, and desktop are not available in the browser — connect using the desktop controller, CLI, or Android app.",
+      "foot.pin": "Node IDs are TOFU-pinned in this browser."
     },
     zh: {
+      "nav.audit": "审计日志",
+      "nav.apk": "Android 客户端",
+      "nav.logout": "退出登录",
+      "login.title": "登录",
+      "login.sub": "登录到你的 agentlink 中继服务。",
+      "login.user": "用户名",
+      "login.pass": "密码",
+      "login.totp": "两步验证码",
+      "login.show": "显示",
+      "login.hide": "隐藏",
+      "login.btn": "登录",
+      "login.busy": "正在登录…",
+      "machines.title": "设备",
+      "machines.search": "搜索设备名、主机名…",
+      "filter.all": "全部",
+      "filter.online": "在线",
+      "filter.offline": "离线",
+      "btn.refresh": "刷新",
+      "btn.enroll": "+ 添加设备",
+      "btn.copyId": "复制 ID",
+      "btn.copied": "已复制",
+      "btn.guide": "指南",
+      "btn.revoke": "撤销",
+      "col.machine": "设备",
+      "col.system": "系统",
+      "col.status": "状态",
+      "col.actions": "操作",
+      "enroll.heading": "接入新设备",
+      "enroll.sub": "生成一键安装命令，自动下载、安装并关联到当前账号。",
+      "enroll.name": "设备名称",
+      "enroll.ttl": "有效期 (分钟)",
+      "enroll.uses": "可用次数",
+      "enroll.create": "生成命令",
+      "enroll.copy": "复制命令",
+      "enroll.phoneQr": "改为扫码接入 Android 手机",
+      "enroll.phoneDesc": "安装客户端后扫描此二维码即可使用同一令牌接入。",
+      "enroll.dlApk": "下载 agentlink.apk",
       "card.headless": "无屏幕",
-      "card.headlessNote": "无屏幕 · 仅终端和文件。",
-      "card.offline": "离线 · 最后在线 {time}。",
-      "card.guide": "指南",
-      "card.guideCopied": "已复制",
+      "card.desktop": "桌面",
+      "card.online": "在线",
+      "card.offline": "离线",
+      "card.empty": "还没有已接入设备。点击「+ 添加设备」生成一键安装命令。",
+      "card.noMatch": "没有匹配的设备。",
+      "card.loading": "正在加载设备…",
+      "tokens.active": "生效中的接入令牌",
+      "tokens.history": "历史令牌记录 ({n})",
+      "tokens.uses": "剩余 {left} / {max} 次",
+      "tokens.expires": "过期时间 {time}",
       "aria.guide": "打开 {node} 的使用指南（仅文档）。",
+      "foot.boundary": "浏览器端不提供终端、文件或桌面控制（not available in the browser），请使用桌面端、CLI 或 Android 客户端。",
+      "foot.pin": "设备公钥 ID 已在此浏览器中 TOFU 固定。"
     }
   };
+
   function t(key, vars) {
     let text = (ZH ? COPY.zh : COPY.en)[key] || COPY.en[key] || key;
     if (vars) {
@@ -829,8 +1146,58 @@
     }
     return text;
   }
-  if (ZH) document.documentElement.lang = "zh-Hans";
-  let platform = "unix";
+
+  function applyLocale() {
+    if (ZH) document.documentElement.lang = "zh-Hans";
+    const map = [
+      ["nav-audit", "nav.audit"], ["nav-apk", "nav.apk"], ["logout-btn", "nav.logout"],
+      ["login-title", "login.title"], ["login-sub", "login.sub"],
+      ["lbl-user", "login.user"], ["lbl-pass", "login.pass"], ["lbl-totp", "login.totp"],
+      ["toggle-pass", "login.show"], ["login-btn", "login.btn"],
+      ["machines-title", "machines.title"], ["filter-all", "filter.all"],
+      ["filter-online", "filter.online"], ["filter-offline", "filter.offline"],
+      ["refresh-btn", "btn.refresh"], ["toggle-enroll-btn", "btn.enroll"],
+      ["col-machine", "col.machine"], ["col-system", "col.system"],
+      ["col-status", "col.status"], ["col-actions", "col.actions"],
+      ["enroll-heading", "enroll.heading"], ["enroll-sub", "enroll.sub"],
+      ["lbl-mname", "enroll.name"], ["lbl-mttl", "enroll.ttl"],
+      ["lbl-muses", "enroll.uses"], ["machine-add", "enroll.create"],
+      ["copy-command", "enroll.copy"], ["lbl-phone-qr", "enroll.phoneQr"],
+      ["lbl-phone-desc", "enroll.phoneDesc"], ["lbl-dl-apk", "enroll.dlApk"],
+      ["access-note", "foot.boundary"], ["pin-note", "foot.pin"]
+    ];
+    map.forEach(([id, key]) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = t(key);
+    });
+    const search = document.getElementById("machine-search");
+    if (search) search.placeholder = t("machines.search");
+    const loginUser = document.getElementById("login-user");
+    if (loginUser) loginUser.placeholder = t("login.user");
+  }
+
+  // Theme initialization & toggle
+  function applyTheme(theme) {
+    const mode = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", mode);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", mode === "light" ? "#f6f7f9" : "#090b0f");
+    const sun = document.getElementById("icon-sun");
+    const moon = document.getElementById("icon-moon");
+    if (sun) sun.hidden = mode === "light";
+    if (moon) moon.hidden = mode !== "light";
+  }
+  try {
+    const savedTheme = localStorage.getItem("agentlink.theme");
+    if (savedTheme === "light" || savedTheme === "dark") applyTheme(savedTheme);
+  } catch (err) {}
+  document.getElementById("theme-toggle").addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    applyTheme(next);
+    try { localStorage.setItem("agentlink.theme", next); } catch (err) {}
+  });
+
+  applyLocale();
 
   function csrf() {
     const match = document.cookie.match(/(?:^|; )agentlink_csrf=([^;]*)/);
@@ -856,204 +1223,366 @@
     return text ? JSON.parse(text) : {};
   }
   function lastSeen(unix) {
-    if (!unix) return "never seen";
+    if (!unix) return ZH ? "从未上线" : "never";
     const then = new Date(unix * 1000);
     const sec = Math.round((Date.now() - then.getTime()) / 1000);
-    let rel = then.toLocaleString();
-    if (sec < 45) rel = "just now";
-    else if (sec < 3600) rel = Math.floor(sec / 60) + "m ago";
-    else if (sec < 86400) rel = Math.floor(sec / 3600) + "h ago";
-    else if (sec < 14 * 86400) rel = Math.floor(sec / 86400) + "d ago";
-    return rel;
+    if (sec < 45) return ZH ? "刚刚" : "just now";
+    if (sec < 3600) return Math.floor(sec / 60) + (ZH ? " 分钟前" : "m ago");
+    if (sec < 86400) return Math.floor(sec / 3600) + (ZH ? " 小时前" : "h ago");
+    if (sec < 30 * 86400) return Math.floor(sec / 86400) + (ZH ? " 天前" : "d ago");
+    return then.toLocaleDateString();
   }
-  function pill(text, kind) {
-    const span = document.createElement("span");
-    span.className = "pill" + (kind ? " " + kind : "");
-    span.textContent = text;
-    return span;
+  function copyText(text, button, doneLabel) {
+    const previous = button.textContent;
+    const fallback = () => {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    };
+    const finish = () => {
+      button.textContent = doneLabel || t("btn.copied");
+      setTimeout(() => { button.textContent = previous; }, 1400);
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(finish).catch(() => { fallback(); finish(); });
+      } else {
+        fallback();
+        finish();
+      }
+    } catch (err) {
+      fallback();
+      finish();
+    }
   }
   function setTrustedSvg(parent, svg) {
-      parent.replaceChildren();
-      if (typeof svg !== "string") return;
-      const trimmed = svg.trim();
-      const body = trimmed.replace(/^<\?xml[^?]*\?>\s*/i, "");
-      if (!/^<svg[\s>]/i.test(body) || /<script|on\w+\s*=/i.test(body)) return;
-      const parsed = new DOMParser().parseFromString(trimmed, "image/svg+xml");
-      const el = parsed.documentElement;
-      if (!el || el.namespaceURI !== "http://www.w3.org/2000/svg" || el.tagName.toLowerCase() !== "svg") return;
-      if (parsed.querySelector("script, foreignObject")) return;
-      parent.appendChild(document.importNode(el, true));
+    parent.replaceChildren();
+    if (typeof svg !== "string") return;
+    const trimmed = svg.trim();
+    const body = trimmed.replace(/^<\?xml[^?]*\?>\s*/i, "");
+    if (!/^<svg[\s>]/i.test(body) || /<script|on\w+\s*=/i.test(body)) return;
+    const parsed = new DOMParser().parseFromString(trimmed, "image/svg+xml");
+    const el = parsed.documentElement;
+    if (!el || el.namespaceURI !== "http://www.w3.org/2000/svg" || el.tagName.toLowerCase() !== "svg") return;
+    if (parsed.querySelector("script, foreignObject")) return;
+    parent.appendChild(document.importNode(el, true));
+  }
+  function setEnrollOpen(open) {
+    const panel = document.getElementById("enroll-panel");
+    const btn = document.getElementById("toggle-enroll-btn");
+    panel.hidden = !open;
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      const input = document.getElementById("machine-name");
+      if (input && window.matchMedia("(min-width: 780px)").matches) input.focus();
     }
-
-    function reveal(el) {
-    if (!el || !el.scrollIntoView) return;
-    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
   }
   function showListError(err) {
     const meta = document.getElementById("machine-meta");
-    if (meta.textContent === "Loading machines…") meta.textContent = "";
+    if (meta.textContent === t("card.loading")) meta.textContent = "";
     document.getElementById("list-error").textContent = String((err && err.message) || err || "Could not load machines.");
   }
-  function loadingCard() {
-    const card = document.createElement("div");
-    card.className = "loading-card";
-    card.setAttribute("role", "status");
-    card.textContent = "Loading machines…";
-    return card;
-  }
-  function emptyMachines() {
+  function emptyBox(message) {
     const box = document.createElement("div");
-    box.className = "empty";
+    box.className = "empty-state";
     const tpl = document.getElementById("empty-mark");
     if (tpl) box.appendChild(tpl.content.cloneNode(true));
-    const text = document.createElement("p");
-    text.textContent = "No machines yet. Create an install command and run it on the new machine.";
-    box.appendChild(text);
+    const p = document.createElement("p");
+    p.textContent = message;
+    box.appendChild(p);
     return box;
   }
-  function cardError(parent, message, detail) {
-    let note = parent.querySelector(".card-error");
-    if (!note) {
-      note = document.createElement("p");
-      note.className = "error card-error";
-      note.setAttribute("role", "alert");
-      parent.appendChild(note);
-    }
-    note.replaceChildren(document.createTextNode(message));
-    if (detail && detail !== message) {
-      const more = document.createElement("details");
-      const summary = document.createElement("summary");
-      summary.textContent = ZH ? "详情" : "Details";
-      const raw = document.createElement("span");
-      raw.textContent = detail;
-      more.append(summary, raw);
-      note.appendChild(document.createTextNode(" "));
-      note.appendChild(more);
-    }
-    reveal(note);
-  }
-  function render(data) {
-    document.getElementById("list-error").textContent = "";
-    const nodes = document.getElementById("node-list");
-    nodes.replaceChildren();
-    const list = data.nodes || [];
-    document.getElementById("machine-meta").textContent = list.length
-      ? list.length + (list.length === 1 ? " machine" : " machines")
-      : "";
-    if (!list.length) nodes.appendChild(emptyMachines());
-    noteNodePins(list);
-    list.forEach((item) => {
-      const card = document.createElement("article");
-      card.className = "machine";
-      const title = document.createElement("h3");
-      title.textContent = item.name || item.id;
-      const pills = document.createElement("div");
-      pills.className = "pills";
-      card.dataset.node = item.id || "";
-      pills.appendChild(pill(item.online ? "online" : "offline", item.online ? "online" : "offline"));
-      if (item.has_display === false) pills.appendChild(pill(t("card.headless")));
-      if (item.relation && item.relation !== "owner") pills.appendChild(pill(item.relation));
-      const facts = document.createElement("p");
-      facts.className = "facts";
-      const os = [item.os, item.arch].filter(Boolean).join(" · ") || "os unknown";
-      const host = item.hostname ? " · " + item.hostname : "";
-      const seen = document.createElement("span");
-      seen.textContent = os + host;
-      const when = document.createElement("span");
-      when.textContent = "Last seen " + lastSeen(item.last_seen_unix);
-      if (item.last_seen_unix) when.title = new Date(item.last_seen_unix * 1000).toLocaleString();
-      facts.appendChild(seen);
-      facts.appendChild(document.createElement("br"));
-      facts.appendChild(when);
-      const screenNote = displayNote(item);
-      if (screenNote) {
-        const note = document.createElement("span");
-        note.textContent = screenNote;
-        facts.appendChild(document.createElement("br"));
-        facts.appendChild(note);
+  function sortNodes(list) {
+    return list.slice().sort((a, b) => {
+      if (Boolean(a.online) !== Boolean(b.online)) return a.online ? -1 : 1;
+      if (!a.online && !b.online) {
+        const dt = (b.last_seen_unix || 0) - (a.last_seen_unix || 0);
+        if (dt !== 0) return dt;
       }
-      if (!item.online) {
-        const off = document.createElement("span");
-        off.textContent = t("card.offline", { time: lastSeen(item.last_seen_unix) });
-        facts.appendChild(document.createElement("br"));
-        facts.appendChild(off);
-      }
-      if (item.owner && item.relation !== "owner") {
-        const owner = document.createElement("span");
-        owner.textContent = "Owner " + item.owner;
-        facts.appendChild(document.createElement("br"));
-        facts.appendChild(owner);
-      }
-      const actions = document.createElement("div");
-      actions.className = "actions";
-      actions.appendChild(actionButton(card, "guide", t("card.guide"), { enabled: true, reason: t("aria.guide", { node: item.name || item.id }) }, (button) => openGuide(item, button)));
-      card.append(title, pills, facts, actions);
-      nodes.appendChild(card);
+      return String(a.name || a.id || "").localeCompare(String(b.name || b.id || ""), undefined, { sensitivity: "base" });
     });
-    const tokens = document.getElementById("token-list");
-    tokens.replaceChildren();
-    const rows = data.tokens || [];
-    if (!rows.length) {
-      const empty = document.createElement("p");
-      empty.className = "empty-note";
-      empty.textContent = "No enrollment tokens.";
-      tokens.appendChild(empty);
+  }
+
+  function renderMachines(list) {
+    const nodes = document.getElementById("node-list");
+    const head = document.getElementById("list-head");
+    nodes.replaceChildren();
+    const sorted = sortNodes(list);
+    const onlineCount = sorted.filter((n) => n.online).length;
+    const offlineCount = sorted.length - onlineCount;
+    const meta = document.getElementById("machine-meta");
+    if (sorted.length) {
+      meta.textContent = ZH
+        ? onlineCount + " 在线 · " + offlineCount + " 离线"
+        : onlineCount + " online · " + offlineCount + " offline";
+    } else {
+      meta.textContent = "";
+    }
+
+    if (!sorted.length) {
+      head.hidden = true;
+      nodes.appendChild(emptyBox(t("card.empty")));
+      if (!enrollOpenedByUser) setEnrollOpen(true);
       return;
     }
-    rows.forEach((item) => {
-      const card = document.createElement("article");
-      card.className = "token";
-      const head = document.createElement("div");
-      head.className = "row";
-      const title = document.createElement("strong");
-      title.textContent = item.name || item.id;
-      const pills = document.createElement("div");
-      pills.className = "pills";
-      pills.appendChild(pill(item.state || "pending", item.state || "pending"));
-      head.append(title, pills);
-      const facts = document.createElement("p");
-      facts.className = "facts";
-      const uses = (item.uses_remaining ?? "?") + " / " + (item.max_uses ?? "?") + " uses left";
-      const exp = item.expires_unix ? " · expires " + new Date(item.expires_unix * 1000).toLocaleString() : "";
-      facts.textContent = uses + exp;
-      card.append(head, facts);
-      if (item.state === "pending") {
-        const revoke = document.createElement("button");
-        revoke.type = "button";
-        revoke.className = "danger";
-        revoke.textContent = "Revoke";
-        revoke.addEventListener("click", async () => {
-          revoke.disabled = true;
-          const old = card.querySelector(".card-error");
-          if (old) old.remove();
-          try {
-            await api("/api/tokens/revoke", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ id: item.id })
-            });
-            await refresh();
-          } catch (err) {
-            revoke.disabled = false;
-            cardError(card, String(err.message || err));
-          }
-        });
-        card.appendChild(revoke);
+
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = sorted.filter((item) => {
+      if (filterStatus === "online" && !item.online) return false;
+      if (filterStatus === "offline" && item.online) return false;
+      if (!q) return true;
+      const hay = [item.name, item.hostname, item.os, item.arch, item.id, item.owner].join(" ").toLowerCase();
+      return hay.includes(q);
+    });
+
+    if (!filtered.length) {
+      head.hidden = true;
+      nodes.appendChild(emptyBox(t("card.noMatch")));
+      return;
+    }
+
+    head.hidden = false;
+    filtered.forEach((item) => {
+      const wrap = document.createElement("div");
+      wrap.className = "machine-wrap";
+
+      const row = document.createElement("article");
+      row.className = "machine" + (item.online ? "" : " is-offline");
+      row.dataset.node = item.id || "";
+
+      // Col 1: status dot + name + subtle host/id
+      const idCol = document.createElement("div");
+      idCol.className = "m-id";
+      const dot = document.createElement("span");
+      dot.className = "dot" + (item.online ? " online" : "");
+      const titleCol = document.createElement("div");
+      titleCol.className = "m-title-col";
+      const nameRow = document.createElement("div");
+      nameRow.className = "m-name-row";
+      const name = document.createElement("h3");
+      name.className = "m-name";
+      name.textContent = item.name || item.id;
+      nameRow.appendChild(name);
+      if (item.owner && currentUser && item.owner !== currentUser) {
+        const shared = document.createElement("span");
+        shared.className = "tag";
+        shared.textContent = item.owner;
+        nameRow.appendChild(shared);
       }
-      tokens.appendChild(card);
+      const sub = document.createElement("div");
+      sub.className = "m-sub";
+      const hostLabel = item.hostname && item.hostname !== item.name ? item.hostname : (item.id || "").slice(0, 12);
+      sub.textContent = hostLabel;
+      sub.title = item.hostname || item.id || "";
+      titleCol.append(nameRow, sub);
+      idCol.append(dot, titleCol);
+
+      // Col 2: system + capability tag
+      const sysCol = document.createElement("div");
+      sysCol.className = "m-sys";
+      const osText = [item.os, item.arch].filter(Boolean).join(" / ") || "unknown";
+      const osSpan = document.createElement("span");
+      osSpan.textContent = osText;
+      sysCol.appendChild(osSpan);
+      if (item.has_display === false) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = t("card.headless");
+        sysCol.appendChild(tag);
+      } else if (item.has_display === true) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = t("card.desktop");
+        sysCol.appendChild(tag);
+      }
+
+      // Col 3: presence
+      const statusCol = document.createElement("div");
+      statusCol.className = "m-status" + (item.online ? " online" : "");
+      statusCol.textContent = item.online ? t("card.online") : lastSeen(item.last_seen_unix);
+      if (item.last_seen_unix) {
+        statusCol.title = new Date(item.last_seen_unix * 1000).toLocaleString();
+      }
+
+      // Col 4: actions
+      const actions = document.createElement("div");
+      actions.className = "m-actions";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "btn subtle sm";
+      copyBtn.textContent = t("btn.copyId");
+      copyBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        copyText(item.id || "", copyBtn);
+      });
+      const guideBtn = document.createElement("button");
+      guideBtn.type = "button";
+      guideBtn.className = "btn ghost sm";
+      guideBtn.dataset.action = "guide";
+      guideBtn.dataset.node = item.id || "";
+      guideBtn.textContent = t("btn.guide");
+      guideBtn.setAttribute("aria-label", t("aria.guide", { node: item.name || item.id }));
+      guideBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openGuide(item, guideBtn);
+      });
+      actions.append(copyBtn, guideBtn);
+
+      row.append(idCol, sysCol, statusCol, actions);
+      wrap.appendChild(row);
+
+      // Expandable details drawer (quiet by default)
+      const detail = document.createElement("dl");
+      detail.className = "m-detail";
+      detail.hidden = !expandedNodes.has(item.id);
+      const pairs = [
+        ["Node ID", item.id || "—"],
+        ["Hostname", item.hostname || "—"],
+        ["Policy", effectivePolicy(item)],
+        ["Version", item.version || "—"]
+      ];
+      pairs.forEach(([k, v]) => {
+        const box = document.createElement("div");
+        box.className = "m-kv";
+        const dt = document.createElement("dt");
+        dt.textContent = k;
+        const dd = document.createElement("dd");
+        dd.textContent = v;
+        box.append(dt, dd);
+        detail.appendChild(box);
+      });
+      wrap.appendChild(detail);
+
+      row.addEventListener("click", () => {
+        if (expandedNodes.has(item.id)) {
+          expandedNodes.delete(item.id);
+          detail.hidden = true;
+        } else {
+          expandedNodes.add(item.id);
+          detail.hidden = false;
+        }
+      });
+
+      nodes.appendChild(wrap);
     });
   }
+
+  function renderTokenRow(item, allowRevoke) {
+    const row = document.createElement("div");
+    row.className = "token-row";
+    const main = document.createElement("div");
+    main.className = "token-main";
+    const name = document.createElement("span");
+    name.className = "token-name";
+    name.textContent = item.name || item.id;
+    const state = document.createElement("span");
+    const st = item.state || "pending";
+    state.className = "tag " + st;
+    state.textContent = st;
+    const meta = document.createElement("span");
+    meta.className = "token-meta";
+    const uses = t("tokens.uses", { left: item.uses_remaining ?? "?", max: item.max_uses ?? "?" });
+    const exp = item.expires_unix ? " · " + t("tokens.expires", { time: new Date(item.expires_unix * 1000).toLocaleString() }) : "";
+    meta.textContent = uses + exp;
+    main.append(name, state, meta);
+    row.appendChild(main);
+
+    if (allowRevoke && st === "pending") {
+      const revoke = document.createElement("button");
+      revoke.type = "button";
+      revoke.className = "btn danger sm";
+      revoke.textContent = t("btn.revoke");
+      revoke.addEventListener("click", async () => {
+        revoke.disabled = true;
+        try {
+          await api("/api/tokens/revoke", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ id: item.id })
+          });
+          await refresh();
+        } catch (err) {
+          revoke.disabled = false;
+          document.getElementById("list-error").textContent = String(err.message || err);
+        }
+      });
+      row.appendChild(revoke);
+    }
+    return row;
+  }
+
+  function renderTokens(rows) {
+    const container = document.getElementById("token-list");
+    container.replaceChildren();
+    if (!rows.length) return;
+
+    const active = rows.filter((r) => r.state === "pending");
+    const history = rows.filter((r) => r.state !== "pending");
+
+    if (active.length) {
+      const subhead = document.createElement("div");
+      subhead.className = "section-subhead";
+      const h3 = document.createElement("h3");
+      h3.textContent = t("tokens.active");
+      subhead.appendChild(h3);
+      const panel = document.createElement("div");
+      panel.className = "list-panel";
+      active.forEach((item) => panel.appendChild(renderTokenRow(item, true)));
+      container.append(subhead, panel);
+    }
+
+    if (history.length) {
+      const details = document.createElement("details");
+      details.className = "token-history";
+      if (active.length) details.style.marginTop = "10px";
+      const summary = document.createElement("summary");
+      const label = document.createElement("span");
+      label.textContent = t("tokens.history", { n: history.length });
+      const chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      chev.setAttribute("class", "chev");
+      chev.setAttribute("viewBox", "0 0 24 24");
+      chev.setAttribute("fill", "none");
+      chev.setAttribute("stroke", "currentColor");
+      chev.setAttribute("stroke-width", "2");
+      chev.setAttribute("stroke-linecap", "round");
+      chev.setAttribute("stroke-linejoin", "round");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "m6 9 6 6 6-6");
+      chev.appendChild(path);
+      summary.append(label, chev);
+
+      const body = document.createElement("div");
+      body.className = "history-body";
+      history.forEach((item) => body.appendChild(renderTokenRow(item, false)));
+      details.append(summary, body);
+      container.appendChild(details);
+    }
+  }
+
+  function render(data) {
+    lastData = data;
+    document.getElementById("list-error").textContent = "";
+    const list = data.nodes || [];
+    noteNodePins(list);
+    renderMachines(list);
+    renderTokens(data.tokens || []);
+  }
+
   async function refresh() {
     const button = document.getElementById("refresh-btn");
     const list = document.getElementById("node-list");
     const meta = document.getElementById("machine-meta");
     button.disabled = true;
     list.setAttribute("aria-busy", "true");
-    const firstLoad = list.childElementCount === 0;
+    const firstLoad = !lastData;
     if (firstLoad) {
-      meta.textContent = "Loading machines…";
-      list.replaceChildren(loadingCard());
+      meta.textContent = t("card.loading");
+      list.replaceChildren(emptyBox(t("card.loading")));
     }
     try {
       render(await api("/api/nodes"));
@@ -1065,7 +1594,7 @@
     } catch (err) {
       if (firstLoad) {
         list.replaceChildren();
-        if (meta.textContent === "Loading machines…") meta.textContent = "";
+        if (meta.textContent === t("card.loading")) meta.textContent = "";
       }
       showListError(err);
     } finally {
@@ -1073,15 +1602,14 @@
       list.removeAttribute("aria-busy");
     }
   }
+
   function stopLive() {
     if (source) { source.close(); source = null; }
     if (poll) { clearInterval(poll); poll = 0; }
   }
   function listen() {
     stopLive();
-    poll = setInterval(() => {
-      if (!document.hidden) refresh();
-    }, 8000);
+    poll = setInterval(() => { if (!document.hidden) refresh(); }, 8000);
     source = new EventSource("/view/events");
     source.onmessage = (ev) => {
       try { render(JSON.parse(ev.data)); } catch (err) {}
@@ -1093,16 +1621,20 @@
   }
   function showLogin() {
     stopLive();
-    if (document.body.classList.contains("in-session")) closeSession(true);
+    lastData = null;
+    currentUser = "";
     document.getElementById("login-view").hidden = false;
     document.getElementById("app-view").hidden = true;
     document.getElementById("session-bar").hidden = true;
   }
-  async function showApp(user) {
+  async function showApp(user, role) {
+    currentUser = user || "";
     document.getElementById("login-view").hidden = true;
     document.getElementById("app-view").hidden = false;
     document.getElementById("session-bar").hidden = false;
+    const label = user + (role === "admin" ? " · admin" : "");
     document.getElementById("session-user").textContent = user;
+    document.getElementById("session-user").title = label;
     document.getElementById("login-pass").value = "";
     document.getElementById("login-totp").value = "";
     document.getElementById("login-totp-field").hidden = true;
@@ -1117,15 +1649,17 @@
     document.getElementById("platform-unix").setAttribute("aria-pressed", platform === "unix" ? "true" : "false");
     document.getElementById("platform-windows").setAttribute("aria-pressed", platform === "windows" ? "true" : "false");
   }
+
   document.getElementById("toggle-pass").addEventListener("click", () => {
     const input = document.getElementById("login-pass");
     const button = document.getElementById("toggle-pass");
     const show = input.type === "password";
     input.type = show ? "text" : "password";
-    button.textContent = show ? "Hide" : "Show";
+    button.textContent = show ? t("login.hide") : t("login.show");
     button.setAttribute("aria-pressed", show ? "true" : "false");
     input.focus();
   });
+
   document.getElementById("login-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const status = document.getElementById("login-status");
@@ -1133,7 +1667,7 @@
     status.textContent = "";
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
-    button.textContent = "Signing in…";
+    button.textContent = t("login.busy");
     try {
       const session = await api("/auth/login", {
         method: "POST",
@@ -1144,7 +1678,7 @@
           totp: document.getElementById("login-totp").value
         })
       });
-      await showApp(session.user + (session.role === "admin" ? " · admin" : ""));
+      await showApp(session.user, session.role);
     } catch (err) {
       const raw = String(err.message || err);
       const lower = raw.toLowerCase();
@@ -1157,13 +1691,13 @@
       } else {
         status.textContent = raw;
       }
-      reveal(status);
     } finally {
       button.disabled = false;
       button.removeAttribute("aria-busy");
-      button.textContent = "Log in";
+      button.textContent = t("login.btn");
     }
   });
+
   document.getElementById("logout-btn").addEventListener("click", async () => {
     const status = document.getElementById("login-status");
     try {
@@ -1174,44 +1708,53 @@
       showLogin();
     }
   });
-  document.getElementById("refresh-btn").addEventListener("click", () => {
-    refresh();
+
+  document.getElementById("refresh-btn").addEventListener("click", () => refresh());
+  document.getElementById("toggle-enroll-btn").addEventListener("click", () => {
+    enrollOpenedByUser = true;
+    const panel = document.getElementById("enroll-panel");
+    setEnrollOpen(panel.hidden);
   });
+  document.getElementById("close-enroll-btn").addEventListener("click", () => {
+    enrollOpenedByUser = true;
+    setEnrollOpen(false);
+  });
+
+  document.getElementById("machine-search").addEventListener("input", (ev) => {
+    searchQuery = ev.target.value || "";
+    if (lastData) renderMachines(lastData.nodes || []);
+  });
+
+  document.querySelectorAll("[data-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      filterStatus = btn.getAttribute("data-filter") || "all";
+      document.querySelectorAll("[data-filter]").forEach((b) => {
+        b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+      });
+      if (lastData) renderMachines(lastData.nodes || []);
+    });
+  });
+
   document.querySelectorAll("[data-platform]").forEach((button) => {
     button.addEventListener("click", () => {
       platform = button.getAttribute("data-platform");
       showCommand();
     });
   });
-  document.getElementById("copy-command").addEventListener("click", async () => {
+
+  document.getElementById("copy-command").addEventListener("click", () => {
     const value = document.getElementById("install-command").value;
-    const button = document.getElementById("copy-command");
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(value);
-      } else {
-        const area = document.createElement("textarea");
-        area.value = value;
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-      }
-      button.textContent = "Copied";
-      setTimeout(() => { button.textContent = "Copy command"; }, 1600);
-    } catch (err) {
-      button.textContent = "Copy failed";
-    }
+    copyText(value, document.getElementById("copy-command"));
   });
+
   document.getElementById("machine-add").addEventListener("click", async () => {
     const error = document.getElementById("enroll-error");
     const button = document.getElementById("machine-add");
     error.textContent = "";
     const name = document.getElementById("machine-name").value.trim();
     if (!name) {
-      error.textContent = "Name the machine first.";
+      error.textContent = ZH ? "请先填写设备名称。" : "Name the machine first.";
       document.getElementById("machine-name").focus();
-      reveal(error);
       return;
     }
     button.disabled = true;
@@ -1230,10 +1773,9 @@
       out.hidden = false;
       showCommand();
       const when = issued.expires_unix ? new Date(issued.expires_unix * 1000).toLocaleString() : "";
-      const trust = issued.trust ? " Trust " + issued.trust + "." : "";
+      const trust = issued.trust ? " · " + issued.trust : "";
       document.getElementById("enroll-note").textContent =
-        "Connects to " + (issued.relay || "the relay") + "." + trust +
-        " Expires " + when + ". " + (issued.uses || 1) + " use" + (issued.uses === 1 ? "" : "s") + ".";
+        (issued.relay || "relay") + trust + " · expires " + when + " · " + (issued.uses || 1) + (issued.uses === 1 ? " use" : " uses");
       const qr = document.getElementById("qr");
       qr.replaceChildren();
       if (issued.qr_svg) {
@@ -1241,25 +1783,14 @@
         setTrustedSvg(holder, issued.qr_svg);
         qr.appendChild(holder);
       }
-      reveal(out);
-      if (window.matchMedia("(min-width: 800px)").matches) {
-        document.getElementById("install-command").focus();
-      }
       await refresh();
     } catch (err) {
       error.textContent = String(err.message || err);
-      reveal(error);
     } finally {
       button.disabled = false;
     }
   });
-  function offlineReason(item) {
-    return t("card.offline", { time: lastSeen(item.last_seen_unix) });
-  }
-  function displayNote(item) {
-    if (item.has_display === false) return t("card.headlessNote");
-    return "";
-  }
+
   function restoreDashboardFocus() {
     let id = "";
     let y = 0;
@@ -1274,30 +1805,7 @@
     const heading = document.getElementById("machines-title");
     if (heading) heading.focus();
   }
-  function actionButton(card, action, label, state, onClick) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.action = action;
-    button.dataset.node = card.dataset.node || "";
-    button.textContent = label;
-    if (!state.enabled) {
-      button.classList.add("is-blocked");
-      button.setAttribute("aria-disabled", "true");
-      button.dataset.blocked = "1";
-    }
-    button.setAttribute("aria-label", label + ". " + state.reason);
-    button.addEventListener("click", () => {
-      if (card.dataset.opening === "1") return;
-      const old = card.querySelector(".card-error");
-      if (old) old.remove();
-      if (button.getAttribute("aria-disabled") === "true") {
-        cardError(card, state.reason);
-        return;
-      }
-      onClick(button);
-    });
-    return button;
-  }
+
   function noteNodePins(list) {
     const note = document.getElementById("trust-note");
     if (!note) return;
@@ -1316,6 +1824,7 @@
     note.hidden = warnings.length === 0;
     note.textContent = warnings.join(" ");
   }
+
   function guideRelay() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     return proto + "//" + location.host;
@@ -1356,31 +1865,25 @@
   }
   function openGuide(item, button) {
     const url = guideUrl(item);
-    const previous = button.textContent;
-    const fallbackCopy = () => {
-      const area = document.createElement("textarea");
-      area.value = url;
-      document.body.appendChild(area);
-      area.select();
-      document.execCommand("copy");
-      area.remove();
-    };
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(url).catch(fallbackCopy);
-      } else {
-        fallbackCopy();
-      }
-    } catch (err) { fallbackCopy(); }
+    copyText(url, button);
     window.open(url, "_blank", "noopener");
-    button.textContent = t("card.guideCopied");
-    setTimeout(() => { button.textContent = previous; }, 1600);
   }
-  // Browser controller surfaces (PTY/files/desktop/WS/tickets) are retired.
-  // This page is info + enroll + account only; sealed clients own control.
 
+  // Keyboard shortcut: "/" focuses filter search on dashboard
+  window.addEventListener("keydown", (ev) => {
+    if (ev.key === "/" && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      const app = document.getElementById("app-view");
+      const active = document.activeElement;
+      if (app && !app.hidden && active && !["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) {
+        ev.preventDefault();
+        document.getElementById("machine-search").focus();
+      }
+    }
+  });
+
+  // Browser controller surfaces are retired; this page is info + enroll + account only.
   api("/auth/session").then((session) => {
-    return showApp(session.user + (session.role === "admin" ? " · admin" : ""));
+    return showApp(session.user, session.role);
   }).catch(() => {});
 })();
 </script>

@@ -366,72 +366,301 @@ pub(crate) fn audit_page() -> String {
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
 <title>agentlink audit</title>
 <style>
-body { font: 14px/1.4 ui-sans-serif, sans-serif; margin: 24px; color: #1c1917; background: #fafaf9; }
-h1 { font-size: 20px; }
-label { margin-right: 12px; }
-input { margin-right: 8px; }
-table { border-collapse: collapse; width: 100%; background: white; }
-th, td { border: 1px solid #e7e5e4; padding: 6px 8px; text-align: left; vertical-align: top; }
-th { background: #f5f5f4; }
-code { font-size: 12px; }
+  :root {
+    color-scheme: dark;
+    --bg: #090b0f;
+    --bg-glow: rgba(110, 123, 242, 0.12);
+    --panel: #10131a;
+    --surface: #151923;
+    --surface-hover: #1b2130;
+    --input: #0c0f15;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #f3f5f8;
+    --text-secondary: #98a2b3;
+    --text-muted: #667085;
+    --accent: #6e7bf2;
+    --accent-hover: #818cf8;
+    --accent-soft: rgba(110, 123, 242, 0.14);
+    --ok-soft: rgba(34, 197, 94, 0.13);
+    --ok-text: #4ade80;
+    --err-soft: rgba(239, 68, 68, 0.13);
+    --err-text: #f87171;
+    --radius-lg: 14px;
+    --radius-sm: 8px;
+    --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background-color: var(--bg);
+    background-image: radial-gradient(840px 320px at 50% -110px, var(--bg-glow), transparent 72%);
+    background-repeat: no-repeat;
+    color: var(--text);
+    font: 400 0.9333rem/1.55 var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent-hover); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar { border-bottom: 1px solid var(--border); }
+  .topbar-inner {
+    width: min(100%, 1120px);
+    margin: 0 auto;
+    height: 54px;
+    padding-inline: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .back-link { color: var(--text-secondary); font-size: 0.87rem; font-weight: 550; }
+  .back-link:hover { color: var(--text); text-decoration: none; }
+  .meta-pill {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    font-variant-numeric: tabular-nums;
+  }
+  main {
+    width: min(100%, 1120px);
+    margin: 0 auto;
+    padding: 24px 16px 40px;
+    display: grid;
+    gap: 16px;
+  }
+  .page-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+  h1 { margin: 0; font-size: 1.35rem; font-weight: 650; letter-spacing: -0.025em; }
+  .sub { margin: 0; font-size: 0.84rem; color: var(--text-muted); }
+  form.filters {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr)) auto;
+    gap: 8px;
+    padding: 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    align-items: end;
+  }
+  .filters label {
+    display: grid;
+    gap: 5px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  input {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    background: var(--input);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    color: var(--text);
+    font: 400 0.86rem var(--font);
+  }
+  input:focus {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  input::placeholder { color: var(--text-muted); }
+  button {
+    height: 34px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: #fff;
+    font: 560 0.86rem var(--font);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { background: var(--accent-hover); }
+  .table-wrap {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow-x: auto;
+  }
+  table { border-collapse: collapse; width: 100%; min-width: 680px; font-size: 0.85rem; }
+  th {
+    padding: 10px 14px;
+    text-align: left;
+    font-size: 0.73rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  td {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-secondary);
+    vertical-align: middle;
+  }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr:hover { background: var(--surface-hover); }
+  .mono { font-family: var(--mono); font-size: 0.8rem; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 600;
+  }
+  .pill.ok { background: var(--ok-soft); color: var(--ok-text); }
+  .pill.err { background: var(--err-soft); color: var(--err-text); }
+  .empty { padding: 36px 16px; text-align: center; color: var(--text-muted); font-size: 0.88rem; }
+  @media (max-width: 860px) {
+    form.filters { grid-template-columns: 1fr 1fr; }
+    form.filters button { grid-column: 1 / -1; }
+  }
 </style>
 </head>
 <body>
-<h1>agentlink audit</h1>
-<p>Read-only view of records the nodes uploaded to this relay. End-to-end payloads are not on this page. Sign in on the dashboard to use your HttpOnly session cookie, or enter a Bearer token (kept in memory only).</p>
-<form id="filters">
-<label>token <input id="token" type="password" autocomplete="off" placeholder="optional if signed in"></label>
-<label>node <input id="node"></label>
-<label>agent <input id="agent"></label>
-<label>op <input id="op"></label>
-<label>text <input id="text"></label>
-<button type="submit">load</button>
-</form>
-<p id="status"></p>
-<table>
-<thead><tr><th>time</th><th>node</th><th>agent</th><th>op</th><th>result</th><th>hash</th></tr></thead>
-<tbody id="rows"></tbody>
-</table>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="back-link" href="/">← Dashboard</a>
+    <span class="meta-pill" id="status">Ready</span>
+  </div>
+</header>
+<main>
+  <div class="page-head">
+    <h1>Audit log</h1>
+    <p class="sub">Read-only metadata uploaded by nodes and relay auth events. End-to-end payloads are never on this page.</p>
+  </div>
+  <form id="filters" class="filters">
+    <label>Node <input id="node" placeholder="node name or id" autocomplete="off"></label>
+    <label>Agent <input id="agent" placeholder="client or device" autocomplete="off"></label>
+    <label>Op <input id="op" placeholder="e.g. web.login" autocomplete="off"></label>
+    <label>Search <input id="text" placeholder="substring" autocomplete="off"></label>
+    <label>Token <input id="token" type="password" autocomplete="off" placeholder="optional if signed in"></label>
+    <button type="submit">Load</button>
+  </form>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Time</th><th>Node</th><th>Agent</th><th>Operation</th><th>Result</th><th>Hash</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="6" class="empty">Loading audit records…</td></tr></tbody>
+    </table>
+  </div>
+</main>
 <script>
 const tokenBox = document.getElementById("token");
-document.getElementById("filters").addEventListener("submit", async (event) => {
-  event.preventDefault();
+function formatTs(ts) {
+  if (ts === null || ts === undefined || ts === "") return "";
+  const num = Number(ts);
+  if (Number.isFinite(num) && num > 1e9) {
+    return new Date(num > 1e12 ? num : num * 1000).toLocaleString();
+  }
+  const d = new Date(String(ts));
+  if (!Number.isNaN(d.getTime())) return d.toLocaleString();
+  return String(ts);
+}
+function renderMessage(msg) {
+  const rows = document.getElementById("rows");
+  rows.replaceChildren();
+  const tr = document.createElement("tr");
+  const td = document.createElement("td");
+  td.colSpan = 6;
+  td.className = "empty";
+  td.textContent = msg;
+  tr.appendChild(td);
+  rows.appendChild(tr);
+}
+async function loadRecords() {
   const status = document.getElementById("status");
-  status.textContent = "loading";
+  status.textContent = "Loading…";
   const token = tokenBox.value.trim();
   const headers = token ? { "Authorization": "Bearer " + token } : {};
-  const response = await fetch("/audit/records?limit=200", {
-    credentials: "same-origin",
-    headers
-  });
-  if (!response.ok) { status.textContent = "rejected (" + response.status + ")"; return; }
+  let response;
+  try {
+    response = await fetch("/audit/records?limit=200", {
+      credentials: "same-origin",
+      headers
+    });
+  } catch (err) {
+    status.textContent = "Network error";
+    renderMessage("Could not reach relay.");
+    return;
+  }
+  if (!response.ok) {
+    status.textContent = "Rejected (" + response.status + ")";
+    renderMessage(response.status === 401
+      ? "Sign in on the dashboard first, or enter a Bearer token above."
+      : "Request rejected (" + response.status + ").");
+    return;
+  }
   const records = await response.json();
-  const node = document.getElementById("node").value.trim();
-  const agent = document.getElementById("agent").value.trim();
-  const op = document.getElementById("op").value.trim();
+  const node = document.getElementById("node").value.trim().toLowerCase();
+  const agent = document.getElementById("agent").value.trim().toLowerCase();
+  const op = document.getElementById("op").value.trim().toLowerCase();
   const text = document.getElementById("text").value.trim().toLowerCase();
   const rows = document.getElementById("rows");
-  rows.innerHTML = "";
+  rows.replaceChildren();
   let shown = 0;
-  for (const record of records) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
     const blob = JSON.stringify(record).toLowerCase();
-    if (node && record.node_id !== node && record.node_name !== node) continue;
-    if (agent && record.client_id !== agent && record.client_name !== agent) continue;
-    if (op && record.op !== op && record.category !== op) continue;
+    if (node && String(record.node_id || "").toLowerCase() !== node && String(record.node_name || "").toLowerCase() !== node) continue;
+    if (agent && String(record.client_id || "").toLowerCase() !== agent && String(record.client_name || "").toLowerCase() !== agent) continue;
+    if (op && String(record.op || "").toLowerCase() !== op && String(record.category || "").toLowerCase() !== op) continue;
     if (text && !blob.includes(text)) continue;
     const tr = document.createElement("tr");
-    for (const value of [record.ts, record.node_name || record.node_id, record.client_id, record.op, record.result, (record.hash || "").slice(0, 12)]) {
-      const td = document.createElement("td");
-      td.textContent = value || "";
-      tr.appendChild(td);
-    }
+    const tdTime = document.createElement("td");
+    tdTime.className = "mono";
+    tdTime.textContent = formatTs(record.ts);
+    tdTime.title = String(record.ts || "");
+    const tdNode = document.createElement("td");
+    tdNode.textContent = record.node_name || record.node_id || "";
+    const tdAgent = document.createElement("td");
+    tdAgent.className = "mono";
+    tdAgent.textContent = record.client_id || "";
+    const tdOp = document.createElement("td");
+    tdOp.className = "mono";
+    tdOp.style.color = "var(--text)";
+    tdOp.textContent = record.op || "";
+    const tdRes = document.createElement("td");
+    const pill = document.createElement("span");
+    pill.className = "pill " + (record.result === "ok" ? "ok" : "err");
+    pill.textContent = record.result || "";
+    tdRes.appendChild(pill);
+    const tdHash = document.createElement("td");
+    tdHash.className = "mono";
+    tdHash.textContent = (record.hash || "").slice(0, 12);
+    tdHash.title = record.hash || "";
+    tr.append(tdTime, tdNode, tdAgent, tdOp, tdRes, tdHash);
     rows.appendChild(tr);
     shown += 1;
   }
-  status.textContent = shown + " records";
+  if (!shown) renderMessage("No matching audit records.");
+  status.textContent = shown + (shown === 1 ? " record" : " records");
+}
+document.getElementById("filters").addEventListener("submit", (event) => {
+  event.preventDefault();
+  loadRecords();
 });
+loadRecords();
 </script>
 </body>
 </html>

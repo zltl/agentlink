@@ -1,233 +1,522 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
 <meta name="robots" content="noindex">
 <title>Agentlink operate guide</title>
 <style>
   :root {
-    --ink: #16202b;
-    --muted: #5b6b7c;
-    --line: #d9e1ea;
-    --bg: #f4f7fa;
-    --card: #ffffff;
-    --accent: #0f6d8c;
-    --warn-bg: #fff4d6;
-    --warn-line: #e0b44a;
-    --code-bg: #0f1a24;
-    --code-ink: #e7eef6;
-    --ok: #1d7a4c;
-    --off: #a33a3a;
+    color-scheme: dark;
+    --bg: #090b0f;
+    --bg-glow: rgba(110, 123, 242, 0.12);
+    --panel: #10131a;
+    --surface: #151923;
+    --surface-hover: #1b2130;
+    --code-bg: #0c0f15;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text: #f3f5f8;
+    --text-secondary: #98a2b3;
+    --text-muted: #667085;
+    --accent: #6e7bf2;
+    --accent-hover: #818cf8;
+    --accent-soft: rgba(110, 123, 242, 0.14);
+    --ok-soft: rgba(34, 197, 94, 0.13);
+    --ok-text: #4ade80;
+    --off-soft: rgba(239, 68, 68, 0.12);
+    --off-text: #f87171;
+    --radius-lg: 14px;
+    --radius: 10px;
+    --radius-sm: 8px;
+    --font: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+    --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f6f7f9;
+    --bg-glow: rgba(79, 70, 229, 0.06);
+    --panel: #ffffff;
+    --surface: #f8f9fb;
+    --surface-hover: #f1f3f7;
+    --code-bg: #0f172a;
+    --border: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #64748b;
+    --accent: #4f46e5;
+    --accent-hover: #4338ca;
+    --accent-soft: rgba(79, 70, 229, 0.09);
+    --ok-soft: rgba(22, 163, 74, 0.10);
+    --ok-text: #15803d;
+    --off-soft: rgba(220, 38, 38, 0.09);
+    --off-text: #b91c1c;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body {
     margin: 0;
-    padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
-    background: var(--bg);
-    color: var(--ink);
-    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    min-height: 100dvh;
+    background-color: var(--bg);
+    background-image: radial-gradient(840px 320px at 50% -110px, var(--bg-glow), transparent 72%);
+    background-repeat: no-repeat;
+    color: var(--text);
+    font: 400 0.9333rem/1.55 var(--font);
+    -webkit-font-smoothing: antialiased;
   }
-  main { max-width: 860px; margin: 0 auto; }
-  h1 { margin: 0 0 4px; font-size: 1.6rem; line-height: 1.2; }
-  h2 { margin: 0 0 8px; font-size: 1.08rem; }
-  p { margin: 0 0 10px; }
-  .muted { color: var(--muted); }
+  a { color: var(--accent-hover); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .topbar {
+    border-bottom: 1px solid var(--border);
+    padding-top: env(safe-area-inset-top);
+  }
+  .topbar-inner {
+    width: min(100%, 840px);
+    margin: 0 auto;
+    height: 54px;
+    padding-inline: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text-secondary);
+    font-size: 0.87rem;
+    font-weight: 550;
+  }
+  .back-link:hover { color: var(--text); text-decoration: none; }
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .icon-btn {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--surface-hover); color: var(--text); }
+  .icon-btn svg { width: 14px; height: 14px; }
   .banner {
-    margin: 14px 0;
-    padding: 12px 14px;
-    border: 1px solid var(--warn-line);
-    background: var(--warn-bg);
-    border-radius: 10px;
-    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    font-weight: 550;
+  }
+  main {
+    width: min(100%, 840px);
+    margin: 0 auto;
+    padding: 24px 16px max(40px, env(safe-area-inset-bottom));
+    display: grid;
+    gap: 14px;
+    min-width: 0;
   }
   .card {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 16px;
-    margin: 14px 0;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 18px 20px;
+    min-width: 0;
   }
-  .node-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: baseline; }
-  .node-head h2 { margin: 0; font-size: 1.25rem; word-break: break-word; }
-  .pill {
-    display: inline-block;
-    padding: 2px 9px;
-    border-radius: 999px;
-    background: #e8eef4;
-    font-size: 0.78rem;
-    font-weight: 700;
+  .node-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
   }
-  .pill.online { background: #dcf3e6; color: var(--ok); }
-  .pill.offline { background: #f7dcdc; color: var(--off); }
-  .id-row {
+  .node-head {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    margin-top: 10px;
+    min-width: 0;
   }
-  code, pre, textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-  code.id {
-    display: inline-block;
-    max-width: 100%;
+  .node-head h1 {
+    margin: 0;
+    font-size: 1.3rem;
+    font-weight: 650;
+    letter-spacing: -0.02em;
     overflow-wrap: anywhere;
-    background: #edf3f8;
-    padding: 4px 7px;
-    border-radius: 6px;
-    font-size: 0.82rem;
   }
-  pre {
-    margin: 8px 0 0;
-    padding: 12px 13px;
-    overflow-x: auto;
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--surface-hover);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+  .pill.online { background: var(--ok-soft); color: var(--ok-text); }
+  .pill.offline { background: var(--off-soft); color: var(--off-text); }
+  .meta-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px 16px;
+    margin: 14px 0 0;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
+  }
+  .meta-item { min-width: 0; }
+  .meta-item dt {
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+  }
+  .meta-item dd {
+    margin: 0;
+    font-size: 0.84rem;
+    color: var(--text-secondary);
+    overflow-wrap: anywhere;
+  }
+  .id-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    min-width: 0;
+  }
+  code, pre { font-family: var(--mono); }
+  code.id {
+    flex: 1 1 200px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    padding: 5px 9px;
+    border-radius: 6px;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+  }
+
+  .section-title {
+    margin: 0 0 12px;
+    font-size: 0.96rem;
+    font-weight: 620;
+    letter-spacing: -0.01em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .step-num {
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+    font-size: 0.74rem;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .cmds {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .cmd {
+    position: relative;
+    min-width: 0;
+    display: flex;
+    align-items: center;
     background: var(--code-bg);
-    color: var(--code-ink);
-    border-radius: 9px;
-    font-size: 0.86rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+  }
+  .cmd pre {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    padding: 10px 12px;
+    overflow-x: auto;
+    color: #e2e8f0;
+    font-size: 0.82rem;
     line-height: 1.45;
     white-space: pre;
+    scrollbar-width: thin;
   }
-  .cmds { display: grid; gap: 8px; }
-  .cmd { position: relative; }
-  .cmd pre { margin: 0; padding-right: 74px; }
   .copy {
-    font: inherit;
-    font-size: 0.78rem;
-    font-weight: 700;
-    border: 1px solid var(--line);
-    background: #fff;
-    color: var(--ink);
-    border-radius: 8px;
-    padding: 5px 9px;
+    flex: none;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text);
+    font: 560 0.78rem/1 var(--font);
     cursor: pointer;
+    transition: background 120ms ease, border-color 120ms ease;
   }
+  .copy:hover { background: var(--surface-hover); }
   .cmd .copy {
-    position: absolute;
-    top: 8px;
-    right: 8px;
-    background: #203140;
-    color: #e7eef6;
-    border-color: #203140;
+    margin: 0 6px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    border-color: rgba(255, 255, 255, 0.12);
   }
-  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-  .fact { display: grid; grid-template-columns: minmax(110px, 30%) 1fr; gap: 4px 12px; margin: 10px 0 0; }
-  .fact dt { color: var(--muted); }
-  .fact dd { margin: 0; overflow-wrap: anywhere; }
-  .note { color: var(--muted); font-size: 0.92rem; }
+  .cmd .copy:hover { background: rgba(255, 255, 255, 0.15); }
+  .note {
+    margin: 10px 0 0;
+    color: var(--text-muted);
+    font-size: 0.83rem;
+  }
+  .note code {
+    color: var(--text-secondary);
+    font-size: 0.8rem;
+  }
+
+  /* Clean accordions for reference sections */
+  .accordion-group {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  details.acc {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    min-width: 0;
+  }
+  details.acc summary {
+    padding: 13px 18px;
+    cursor: pointer;
+    font-size: 0.91rem;
+    font-weight: 600;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    list-style: none;
+    user-select: none;
+  }
+  details.acc summary::-webkit-details-marker { display: none; }
+  details.acc summary:hover { background: var(--surface-hover); }
+  .acc-sub {
+    font-size: 0.79rem;
+    font-weight: 450;
+    color: var(--text-muted);
+    margin-left: auto;
+    margin-right: 6px;
+  }
+  .acc-body {
+    padding: 0 18px 16px;
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+    min-width: 0;
+  }
+  .chev {
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+    flex: none;
+    transition: transform 150ms ease;
+  }
+  details.acc[open] > summary .chev { transform: rotate(180deg); }
+  ul { margin: 0; padding-left: 18px; color: var(--text-secondary); font-size: 0.86rem; display: grid; gap: 6px; }
   .fallback { display: none; }
-  a { color: var(--accent); }
-  ul { margin: 6px 0 0; padding-left: 20px; }
-  @media (max-width: 420px) {
-    body { padding-left: 12px; padding-right: 12px; }
-    .fact { grid-template-columns: 1fr; }
-    .fact dt { font-weight: 700; }
+  .fallback h2 { margin: 0 0 8px; font-size: 1.05rem; }
+  .fallback p { margin: 0 0 10px; color: var(--text-secondary); font-size: 0.88rem; }
+  .foot { text-align: center; color: var(--text-muted); font-size: 0.8rem; margin-top: 6px; }
+  @media (max-width: 560px) {
+    .topbar-inner { height: auto; padding-block: 10px; flex-wrap: wrap; }
+    .acc-sub { display: none; }
   }
 </style>
 </head>
 <body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="back-link" href="/">← Dashboard</a>
+    <div class="topbar-right">
+      <div class="banner" role="note">Documentation only — this link does not grant access.</div>
+      <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle theme">
+        <svg id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/>
+        </svg>
+        <svg id="icon-moon" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+
 <main>
-  <h1>Agentlink operate guide</h1>
-  <p class="muted">How to use one paired node from the CLI. This page runs entirely in your browser.</p>
-
-  <div class="banner" role="note">Documentation only — this link does not grant access.</div>
-
   <section class="card" id="node-card" hidden>
-    <div class="node-head">
-      <h2 id="node-name">Node</h2>
-      <span id="node-online" class="pill" hidden></span>
-      <span id="node-display" class="pill" hidden></span>
-    </div>
-    <div class="id-row">
-      <span class="muted">Node id</span>
-      <code class="id" id="node-id"></code>
-      <button class="copy" id="copy-id" type="button">Copy id</button>
-    </div>
-    <dl class="fact">
-      <dt>System</dt><dd id="node-system">unknown</dd>
-      <dt>Access</dt><dd id="node-access">unknown</dd>
-      <dt>Effective policy</dt><dd id="node-effective">unknown</dd>
-      <dt>Relay</dt><dd id="node-relay"></dd>
-    </dl>
-    <p class="note" id="node-notes" hidden></p>
-    <div class="actions">
+    <div class="node-top">
+      <div class="node-head">
+        <h1 id="node-name">Node</h1>
+        <span id="node-online" class="pill" hidden></span>
+        <span id="node-display" class="pill" hidden></span>
+      </div>
       <button class="copy" id="copy-url" type="button">Copy page URL</button>
     </div>
-    <p class="note">Share this URL only as documentation. It contains no pairing token, session, ticket, grant, or issuer key.</p>
+    <dl class="meta-grid">
+      <div class="meta-item"><dt>System</dt><dd id="node-system">unknown</dd></div>
+      <div class="meta-item"><dt>Policy</dt><dd id="node-effective">unknown</dd></div>
+      <div class="meta-item"><dt>Relay</dt><dd id="node-relay"></dd></div>
+    </dl>
+    <div class="id-row">
+      <span style="font-size:0.78rem;color:var(--text-muted);font-weight:600">Node ID</span>
+      <code class="id" id="node-id"></code>
+      <button class="copy" id="copy-id" type="button">Copy ID</button>
+    </div>
+    <p class="note" id="node-notes" hidden></p>
   </section>
 
   <section class="fallback" id="fallback">
     <div class="card">
       <h2>No node guide in this link</h2>
-      <p>The URL fragment is missing or invalid. A guide link looks like
-        <code>/operate/#v1.&lt;base64url&gt;</code>.</p>
+      <p>The URL fragment is missing or invalid. A guide link looks like <code>/operate/#v1.&lt;base64url&gt;</code>.</p>
       <p>Mint a pasteable URL on a machine signed in to the relay, or use the dashboard <strong>Guide</strong> button:</p>
       <div class="cmds">
         <div class="cmd"><pre>agentlink guide &lt;node&gt; --print-only</pre></div>
       </div>
-      <p class="note">Replace <code>&lt;node&gt;</code> with a name or id, e.g. <code>agentlink guide lab-box --print-only</code>.
-        On the node host use <code>agentlink guide --local --print-only</code>. Without <code>--print-only</code> the CLI opens the page in a browser.</p>
+      <p class="note">Replace <code>&lt;node&gt;</code> with a name or id, e.g. <code>agentlink guide lab-box --print-only</code>. On the node host use <code>agentlink guide --local --print-only</code>.</p>
     </div>
   </section>
 
-  <section id="guide-body" hidden>
-    <div class="card">
-      <h2>1. Install or update the CLI</h2>
+  <div id="guide-body" style="display:grid;gap:14px;min-width:0" hidden>
+    <section class="card">
+      <h2 class="section-title"><span class="step-num">1</span>Install or update CLI</h2>
       <div class="cmds" id="install-cmds"></div>
-      <p class="note">Windows PowerShell: <code>irm &lt;origin&gt;/install.ps1 | iex</code>. Keep the CLI and node on the same release when possible.</p>
-    </div>
+      <p class="note">Windows PowerShell: <code>irm &lt;origin&gt;/install.ps1 | iex</code></p>
+    </section>
 
-    <div class="card">
-      <h2>2. Sign in to the relay</h2>
-      <div class="cmds" id="login-cmds"></div>
-      <p class="note">Sign in as the owner or an admin. That session is full access to the machine: shell, files, and desktop. The relay still cannot read the sealed operation payloads.</p>
-    </div>
+    <section class="card">
+      <h2 class="section-title"><span class="step-num">2</span>Sign in &amp; connect</h2>
+      <div class="cmds" id="quick-cmds"></div>
+      <p class="note">Owner and admin sessions have full end-to-end sealed access; the relay cannot read payloads.</p>
+    </section>
 
-    <div class="card">
-      <h2>3. Open the machine</h2>
-      <div class="cmds" id="grant-cmds"></div>
-      <p class="note">A signed-in owner or admin does not paste a <strong>SignedGrant</strong>.
-        The commands below are only for a key that is not an account session.
-        Payloads stay sealed; the relay cannot read them.
-        See the <a href="https://github.com/zltl/agentlink/blob/main/docs/e2e-auth.md" rel="noopener noreferrer" target="_blank">E2E trust model</a>.</p>
-    </div>
+    <div class="accordion-group">
+      <details class="acc">
+        <summary>
+          <span>More CLI commands</span>
+          <span class="acc-sub">files, copy, background jobs</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="acc-body">
+          <div class="cmds" id="ops-cmds"></div>
+          <p class="note">Add <code>--json</code> for structured output.</p>
+        </div>
+      </details>
 
-    <div class="card">
-      <h2>4. Common operations</h2>
-      <div class="cmds" id="ops-cmds"></div>
-      <p class="note">Use the node name or the hex id. Add <code>--json</code> for machine-readable output.</p>
-    </div>
+      <details class="acc">
+        <summary>
+          <span>TCP port forwarding</span>
+          <span class="acc-sub">forward &amp; reverse tunnels</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="acc-body">
+          <div class="cmds" id="port-cmds"></div>
+          <p class="note">Listeners bind loopback only.</p>
+        </div>
+      </details>
 
-    <div class="card">
-      <h2>5. TCP port forwarding</h2>
-      <div class="cmds" id="port-cmds"></div>
-      <p class="note">Both listeners bind loopback. Forward exposes a port on this machine to the node; reverse exposes a node-loopback port to this machine.</p>
-    </div>
+      <details class="acc" id="desktop-card">
+        <summary>
+          <span id="desktop-title">Desktop &amp; screenshots</span>
+          <span class="acc-sub" id="desktop-sub">controller &amp; capture</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="acc-body">
+          <div class="cmds" id="desktop-cmds"></div>
+          <p class="note" id="desktop-note"></p>
+        </div>
+      </details>
 
-    <div class="card" id="desktop-card">
-      <h2>6. Desktop</h2>
-      <div class="cmds" id="desktop-cmds"></div>
-      <p class="note" id="desktop-note"></p>
-    </div>
+      <details class="acc">
+        <summary>
+          <span>SignedGrant &amp; non-account keys</span>
+          <span class="acc-sub">bots &amp; delegated access</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="acc-body">
+          <div class="cmds" id="grant-cmds"></div>
+          <p class="note">Signed-in owners and admins do not need to paste a <strong>SignedGrant</strong>. See the <a href="https://github.com/zltl/agentlink/blob/main/docs/e2e-auth.md" rel="noopener noreferrer" target="_blank">E2E trust model</a>.</p>
+        </div>
+      </details>
 
-    <div class="card">
-      <h2>7. Limits and safety</h2>
-      <ul>
-        <li>Effective policy for this caller: <strong id="limit-effective">unknown</strong>. The node's local ceiling can be narrower.</li>
-        <li>Grants expire. Re-issue with <code>agentlink grant issue --node &lt;id&gt; --ttl 1h</code>.</li>
-        <li>Screenshots and remote view need a graphical session. Headless nodes use shell and files.</li>
-        <li>This URL is documentation. It cannot authorize operations, mint grants, or reveal pairing tokens, sessions, refresh tokens, issuer keys, or view tickets.</li>
-      </ul>
+      <details class="acc">
+        <summary>
+          <span>Limits &amp; security boundary</span>
+          <span class="acc-sub">policy &amp; link safety</span>
+          <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="acc-body">
+          <ul>
+            <li>Effective policy: <strong id="limit-effective">unknown</strong> (intersected with the node's local ceiling).</li>
+            <li>Grants expire; re-issue with <code>agentlink grant issue --node &lt;id&gt; --ttl 1h</code>.</li>
+            <li>Remote desktop requires a graphical session; headless nodes use shell and files.</li>
+            <li>This URL is documentation only and contains no tokens, keys, or grants.</li>
+          </ul>
+        </div>
+      </details>
     </div>
-  </section>
+  </div>
 
-  <p class="muted" style="text-align:center;margin-top:20px">agentlink</p>
+  <p class="foot">agentlink</p>
 </main>
 <script>
 (function () {
   "use strict";
   const $ = (id) => document.getElementById(id);
   const DEFAULT_RELAY = "";
+
+  function applyTheme(mode) {
+    const next = mode === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    const sun = $("icon-sun");
+    const moon = $("icon-moon");
+    if (sun) sun.hidden = next === "light";
+    if (moon) moon.hidden = next !== "light";
+  }
+  try {
+    const saved = localStorage.getItem("agentlink.theme");
+    if (saved === "light" || saved === "dark") applyTheme(saved);
+  } catch (err) {}
+  $("theme-toggle").addEventListener("click", () => {
+    const next = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
+    applyTheme(next);
+    try { localStorage.setItem("agentlink.theme", next); } catch (err) {}
+  });
 
   function safeRelayOrigin(relay) {
     const raw = String(relay == null ? "" : relay).trim();
@@ -286,8 +575,10 @@
   }
 
   function nodeArg(guide) {
+    const name = String(guide.name || "").trim();
+    if (name && /^[A-Za-z0-9._-]+$/.test(name)) return name;
     const id = String(guide.node_id || "").trim();
-    return /^[0-9a-fA-F]+$/.test(id) ? id : shellQuote(id);
+    return /^[0-9a-fA-F]+$/.test(id) ? id.slice(0, 12) : shellQuote(id);
   }
 
   function suggestedPolicy(guide) {
@@ -346,24 +637,24 @@
     }
     const origin = (location.protocol === "https:" && safeHttpsOrigin(location.origin)) || relayOrigin;
     const node = nodeArg(guide);
+    const fullId = String(guide.node_id || "").trim();
     const relayFlag = String(guide.relay || "").trim() !== DEFAULT_RELAY ? " --relay " + shellQuote(guide.relay) : "";
     const policy = suggestedPolicy(guide);
 
     $("fallback").style.display = "none";
     $("guide-body").hidden = false;
-    const card = $("node-card");
-    card.hidden = false;
-    set("node-name", guide.name || guide.node_id);
-    set("node-id", guide.node_id);
+    $("node-card").hidden = false;
+    set("node-name", guide.name || fullId);
+    set("node-id", fullId);
     set("node-system", [guide.os, guide.arch, guide.version].filter(Boolean).join(" · ") || "unknown");
-    set("node-access", guide.access || "unknown");
-    set("node-effective", guide.effective || "unknown");
+    set("node-effective", guide.effective || guide.access || "unknown");
     set("node-relay", guide.relay || "");
     set("limit-effective", guide.effective || "unknown");
     if (guide.notes) {
       $("node-notes").hidden = false;
       set("node-notes", guide.notes);
     }
+
     const online = $("node-online");
     online.hidden = false;
     if (guide.online === true) {
@@ -376,6 +667,7 @@
       online.className = "pill";
       online.textContent = "presence unknown";
     }
+
     const display = $("node-display");
     display.hidden = false;
     if (guide.has_display === false) {
@@ -390,21 +682,19 @@
     commandRow($("install-cmds"), "curl -fsSL " + shellQuote(origin + "/install.sh") + " | sh");
     commandRow($("install-cmds"), "agentlink update");
 
-    $("login-cmds").replaceChildren();
-    commandRow($("login-cmds"), "agentlink login --user <you>" + relayFlag);
-
-    $("grant-cmds").replaceChildren();
-    commandRow($("grant-cmds"), "agentlink grant issue --node " + node + " --ttl 1h --policy " + policy);
-    commandRow($("grant-cmds"), "agentlink grant show --node " + node);
-    commandRow($("grant-cmds"), "agentlink grant trust-owner <issuer-hex> --data-dir ~/.local/share/agentlink/node");
+    $("quick-cmds").replaceChildren();
+    commandRow($("quick-cmds"), "agentlink login --user <you>" + relayFlag);
+    commandRow($("quick-cmds"), "agentlink shell " + node);
+    commandRow($("quick-cmds"), "agentlink exec " + node + " -- uname -a");
+    if (guide.has_display !== false) {
+      commandRow($("quick-cmds"), "agentlink controller");
+    }
 
     $("ops-cmds").replaceChildren();
     [
-      "agentlink nodes",
+      "agentlink ls",
       "agentlink ls " + node + " /tmp",
       "agentlink cat " + node + " /etc/os-release",
-      "agentlink exec " + node + " uname -a",
-      "agentlink shell " + node,
       "agentlink cp ./file node://" + node + "/tmp/file",
       "agentlink bg " + node + " start -- sleep 60",
       "agentlink bg " + node + " list"
@@ -414,19 +704,28 @@
     commandRow($("port-cmds"), "agentlink port forward " + node + " 8080 127.0.0.1:80");
     commandRow($("port-cmds"), "agentlink port reverse " + node + " 9000 127.0.0.1:3000");
 
+    $("grant-cmds").replaceChildren();
+    commandRow($("grant-cmds"), "agentlink grant issue --node " + node + " --ttl 1h --policy " + policy);
+    commandRow($("grant-cmds"), "agentlink grant show --node " + node);
+    commandRow($("grant-cmds"), "agentlink grant trust-owner <issuer-hex> --data-dir ~/.local/share/agentlink/node");
+
     $("desktop-cmds").replaceChildren();
     if (guide.has_display === false) {
-      $("desktop-card").querySelector("h2").textContent = "6. Desktop (not available)";
+      set("desktop-title", "Desktop (headless node)");
+      set("desktop-sub", "not available");
       const pre = document.createElement("pre");
-      pre.textContent = "This node is headless (no graphical session).\nUse `agentlink shell` or the file commands above.";
+      pre.style.cssText = "margin:0;padding:10px 12px;border-radius:8px;background:var(--code-bg);color:#94a3b8;font-size:0.82rem";
+      pre.textContent = "This node is headless (no graphical session).\nUse `agentlink shell` or file commands instead.";
       $("desktop-cmds").appendChild(pre);
-      set("desktop-note", "Screenshots and remote view will fail. The node reports no desktop session.");
+      set("desktop-note", "Screenshots and remote desktop require a graphical session.");
     } else {
-      commandRow($("desktop-cmds"), "agentlink screenshot " + node + " screen.jpg");
-      commandRow($("desktop-cmds"), "agentlink view " + node);
+      set("desktop-title", "Desktop & screenshots");
+      set("desktop-sub", "controller & capture");
+      commandRow($("desktop-cmds"), "agentlink controller");
+      commandRow($("desktop-cmds"), "agentlink screenshot " + node + " --out screen.jpg");
       set("desktop-note", guide.has_display === true
-        ? "Desktop reported. `view` opens the browser session. The account owner can take control from that page."
-        : "The node has not reported whether it has a desktop. `view` will explain if there is no graphical session.");
+        ? "Graphical session detected. Open `agentlink controller` for live E2E-encrypted remote desktop."
+        : "Display capability not yet reported; `agentlink controller` will show desktop options once detected.");
     }
   }
 
