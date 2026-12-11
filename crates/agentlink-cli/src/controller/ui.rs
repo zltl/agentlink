@@ -22,8 +22,8 @@ use super::chrome::{
     BarDensity, BarMeasure, ConnDot, SessionPhase, SessionSignals, BAR_HEIGHT,
 };
 use super::model::{
-    self, access_summary, card_buttons, connection_label, display_note, has_saved_session,
-    node_presence_label, Action, CardButtonKind, LocalGrantBadge,
+    self, access_summary, card_buttons, connection_label, display_note, has_saved_session, Action,
+    CardButtonKind, LocalGrantBadge,
 };
 use super::tabs::{self, TabDot, TabIcon, TabId, TabShortcut, MACHINES_TAB_ID};
 use super::term::Emulator;
@@ -455,6 +455,14 @@ impl DesktopTab {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FilesToolMode {
+    None,
+    NewFolder,
+    NewFile,
+    Upload,
+}
+
 /// An independent remote file browser & editor tab.
 struct FilesTab {
     id: TabId,
@@ -468,6 +476,7 @@ struct FilesTab {
     folder_name: String,
     new_file_name: String,
     upload_local: String,
+    tool_mode: FilesToolMode,
     pending_delete: Option<String>,
     pending_nav: Option<PendingFileNav>,
     notice: String,
@@ -488,6 +497,7 @@ impl FilesTab {
             folder_name: String::new(),
             new_file_name: String::new(),
             upload_local: String::new(),
+            tool_mode: FilesToolMode::None,
             pending_delete: None,
             pending_nav: None,
             notice: String::new(),
@@ -2669,8 +2679,11 @@ impl ControllerApp {
                                         );
                                         rail_ui.set_clip_rect(rail_rect);
                                         egui::Frame::NONE
-                                            .fill(theme::BG_SURFACE)
-                                            .inner_margin(egui::Margin::same(theme::SPACE_MD as i8))
+                                            .fill(theme::BG_PAGE)
+                                            .inner_margin(egui::Margin::same(10))
+                                            .corner_radius(egui::CornerRadius::same(
+                                                theme::RADIUS_CARD,
+                                            ))
                                             .stroke(theme::stroke_border_subtle())
                                             .show(&mut rail_ui, |ui| {
                                                 ui.set_min_size(ui.max_rect().size());
@@ -2692,10 +2705,7 @@ impl ControllerApp {
                                         );
                                         main_ui.set_clip_rect(main_rect);
                                         egui::Frame::NONE
-                                            .inner_margin(egui::Margin::symmetric(
-                                                theme::SPACE_MD as i8,
-                                                0,
-                                            ))
+                                            .inner_margin(egui::Margin::symmetric(24, 8))
                                             .show(&mut main_ui, |ui| {
                                                 self.machines(ui);
                                             });
@@ -3470,113 +3480,144 @@ struct TabWidgetOutcome {
 
 impl ControllerApp {
     fn login(&mut self, ui: &mut egui::Ui) {
-        let width = ui.available_width().min(400.0);
+        let card_w = ui.available_width().min(400.0);
         let enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
         let mut submit = false;
-        ui.vertical_centered(|ui| {
-            ui.set_max_width(width);
-            ui.add_space(theme::SPACE_XL);
-            ui.label(theme::title_text("Sign in"));
-            ui.add_space(theme::SPACE_SM);
-            ui.label(theme::body_text(
-                "Username, password, and relay URL. Nothing is selected for you.",
-            ));
-            ui.label(theme::muted_text(
-                "The sign-in stays for 30 days of use, same as the phone. An authenticator code appears when the account uses one.",
-            ));
-            ui.add_space(theme::SPACE_MD);
-            if labeled(ui, "Relay URL", &mut self.relay, false).lost_focus() && enter_pressed {
-                submit = true;
-            }
-            ui.add_space(theme::SPACE_SM);
-            if labeled(ui, "Username", &mut self.username, false).lost_focus() && enter_pressed {
-                submit = true;
-            }
-            ui.add_space(theme::SPACE_SM);
-            ui.label(theme::muted_text("Password"));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
-                ui.set_height(theme::BTN_PRIMARY_H);
-                let btn_w = 72.0;
-                let ppp = ui.ctx().pixels_per_point();
-                let vpad = super::field_pad::text_edit_v_margin(
-                    theme::BTN_PRIMARY_H,
-                    theme::BODY_SIZE,
-                    ppp,
-                );
-                let v = vpad.round().clamp(0.0, 40.0) as i8;
-                let edit = egui::TextEdit::singleline(&mut self.password)
-                    .password(!self.show_password)
-                    .desired_width((ui.available_width() - btn_w - theme::SPACE_SM).max(80.0))
-                    .min_size(egui::vec2(0.0, theme::BTN_PRIMARY_H))
-                    .margin(egui::Margin::symmetric(theme::BTN_PAD_X as i8, v));
-                if style_text_edit(ui, edit).lost_focus() && enter_pressed {
-                    submit = true;
-                }
-                if ui
-                    .add_sized(
-                        [btn_w, theme::BTN_PRIMARY_H],
-                        theme::secondary_button(if self.show_password {
-                            "Hide"
-                        } else {
-                            "Show"
-                        }),
-                    )
-                    .clicked()
-                {
-                    self.show_password = !self.show_password;
-                }
-            });
-            if self.ask_totp || !self.totp.is_empty() {
-                ui.add_space(theme::SPACE_SM);
-                if labeled(ui, "Authenticator code", &mut self.totp, false).lost_focus()
-                    && enter_pressed
-                {
-                    submit = true;
-                }
-            }
-            ui.add_space(theme::SPACE_MD);
-            if ui
-                .add_sized([width, theme::BTN_PRIMARY_H], theme::primary_button("Sign in"))
-                .clicked()
-            {
-                submit = true;
-            }
-            ui.add_space(theme::SPACE_MD);
-            let advanced = egui::CollapsingHeader::new(theme::muted_text("Advanced"))
-                .default_open(self.advanced)
-                .show(ui, |ui| {
-                    ui.label(theme::muted_text(
-                        "Certificate pin and TLS trust. Pair a machine after you sign in.",
-                    ));
-                    if labeled(ui, "Certificate pin", &mut self.pin, false).lost_focus()
-                        && enter_pressed
-                    {
-                        submit = true;
-                    }
-                    if labeled(
-                        ui,
-                        "Trust (system, webpki, or system+webpki)",
-                        &mut self.trust,
-                        false,
-                    )
-                    .lost_focus()
-                        && enter_pressed
-                    {
-                        submit = true;
-                    }
-                    ui.label(theme::muted_text(
-                        "Leave the pin empty only when this relay uses public roots (system or webpki). Otherwise pin sha256:, spki:sha256:, or intermediate:sha256:.",
-                    ));
+        let top_pad = ((ui.available_height() - 460.0) * 0.35).clamp(16.0, 96.0);
+        egui::ScrollArea::vertical()
+            .id_salt("login-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(top_pad);
+                    egui::Frame::new()
+                        .fill(theme::BG_PANEL)
+                        .stroke(theme::stroke_border())
+                        .shadow(theme::popup_shadow())
+                        .inner_margin(egui::Margin::same(24))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_PANEL))
+                        .show(ui, |ui| {
+                            ui.set_width((card_w - 48.0).max(220.0));
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.label(theme::semibold_text(
+                                    "AGENTLINK",
+                                    11.0,
+                                    theme::ACCENT_HOVER,
+                                ));
+                                ui.add_space(4.0);
+                                ui.label(theme::title_text("Sign in"));
+                                ui.add_space(2.0);
+                                ui.label(theme::muted_text("Connect to your self-hosted relay."));
+                                ui.add_space(theme::SPACE_LG);
+                                if labeled(ui, "Relay URL", &mut self.relay, false).lost_focus()
+                                    && enter_pressed
+                                {
+                                    submit = true;
+                                }
+                                ui.add_space(theme::SPACE_SM);
+                                if labeled(ui, "Username", &mut self.username, false).lost_focus()
+                                    && enter_pressed
+                                {
+                                    submit = true;
+                                }
+                                ui.add_space(theme::SPACE_SM);
+                                ui.label(theme::muted_text("Password"));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
+                                    ui.set_height(theme::BTN_PRIMARY_H);
+                                    let btn_w = 66.0;
+                                    let ppp = ui.ctx().pixels_per_point();
+                                    let vpad = super::field_pad::text_edit_v_margin(
+                                        theme::BTN_PRIMARY_H,
+                                        theme::BODY_SIZE,
+                                        ppp,
+                                    );
+                                    let v = vpad.round().clamp(0.0, 40.0) as i8;
+                                    let edit = egui::TextEdit::singleline(&mut self.password)
+                                        .password(!self.show_password)
+                                        .desired_width(
+                                            (ui.available_width()
+                                                - btn_w
+                                                - theme::SPACE_SM
+                                                - theme::BTN_PAD_X * 2.0)
+                                                .max(80.0),
+                                        )
+                                        .min_size(egui::vec2(0.0, theme::BTN_PRIMARY_H))
+                                        .margin(egui::Margin::symmetric(theme::BTN_PAD_X as i8, v));
+                                    if style_text_edit(ui, edit).lost_focus() && enter_pressed {
+                                        submit = true;
+                                    }
+                                    if ui
+                                        .add_sized(
+                                            [btn_w, theme::BTN_PRIMARY_H],
+                                            theme::secondary_button(if self.show_password {
+                                                "Hide"
+                                            } else {
+                                                "Show"
+                                            }),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.show_password = !self.show_password;
+                                    }
+                                });
+                                if self.ask_totp || !self.totp.is_empty() {
+                                    ui.add_space(theme::SPACE_SM);
+                                    if labeled(ui, "Authenticator code", &mut self.totp, false)
+                                        .lost_focus()
+                                        && enter_pressed
+                                    {
+                                        submit = true;
+                                    }
+                                }
+                                ui.add_space(theme::SPACE_LG);
+                                let full_w = ui.available_width();
+                                if ui
+                                    .add_sized(
+                                        [full_w, theme::BTN_PRIMARY_H],
+                                        theme::primary_button("Sign in"),
+                                    )
+                                    .clicked()
+                                {
+                                    submit = true;
+                                }
+                                ui.add_space(theme::SPACE_MD);
+                                let advanced = egui::CollapsingHeader::new(theme::muted_text(
+                                    "Advanced TLS",
+                                ))
+                                .default_open(self.advanced)
+                                .show(ui, |ui| {
+                                    ui.add_space(theme::SPACE_XS);
+                                    if labeled(ui, "Certificate pin", &mut self.pin, false)
+                                        .lost_focus()
+                                        && enter_pressed
+                                    {
+                                        submit = true;
+                                    }
+                                    ui.add_space(theme::SPACE_XS);
+                                    if labeled(
+                                        ui,
+                                        "Trust (system, webpki, or system+webpki)",
+                                        &mut self.trust,
+                                        false,
+                                    )
+                                    .lost_focus()
+                                        && enter_pressed
+                                    {
+                                        submit = true;
+                                    }
+                                });
+                                paint_and_note_focus_ring(
+                                    &mut self.debug_layout,
+                                    ui,
+                                    "advanced",
+                                    &advanced.header_response,
+                                    ui.clip_rect(),
+                                );
+                            });
+                        });
                 });
-            paint_and_note_focus_ring(
-                &mut self.debug_layout,
-                ui,
-                "advanced",
-                &advanced.header_response,
-                ui.clip_rect(),
-            );
-        });
+            });
         if submit {
             self.submit_login();
         }
@@ -3737,17 +3778,28 @@ impl ControllerApp {
         self.nodes.iter().find(|node| node.id == id).cloned()
     }
 
+    fn sorted_nodes(&self) -> Vec<NodeInfo> {
+        let mut nodes = self.nodes.clone();
+        nodes.sort_by(|a, b| {
+            b.online
+                .cmp(&a.online)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        nodes
+    }
+
     fn machine_list(&mut self, ui: &mut egui::Ui, compact: bool) {
-        let nodes = self.nodes.clone();
+        let nodes = self.sorted_nodes();
         let clip = ui.clip_rect();
         // When the list is stacked in the page ScrollArea, paint every fixture
         // in-flow so one vertical scroll reaches the last row and Details.
         // The sidebar rail keeps its own list scroll (see machine_rail).
         if compact {
             let start = ui.min_rect().min;
-            ui.set_width(ui.available_width());
+            let list_w = ui.available_width();
+            ui.set_width(list_w);
             for node in &nodes {
-                self.machine_row(ui, node);
+                self.machine_row(ui, node, list_w);
                 ui.add_space(theme::SPACE_XS);
             }
             let rect = egui::Rect::from_min_max(start, ui.min_rect().max);
@@ -3760,10 +3812,11 @@ impl ControllerApp {
             .auto_shrink([false, true])
             .max_height(max_h)
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.set_max_width(ui.available_width());
+                let list_w = ui.available_width();
+                ui.set_width(list_w);
+                ui.set_max_width(list_w);
                 for node in &nodes {
-                    self.machine_row(ui, node);
+                    self.machine_row(ui, node, list_w);
                     ui.add_space(theme::SPACE_XS);
                 }
             });
@@ -3771,7 +3824,7 @@ impl ControllerApp {
             .note_visible("machine_list", list.inner_rect, clip);
     }
 
-    fn machine_row(&mut self, ui: &mut egui::Ui, node: &NodeInfo) {
+    fn machine_row(&mut self, ui: &mut egui::Ui, node: &NodeInfo, outer_w: f32) {
         let selected = self.selected_id.as_deref() == Some(node.id.as_str());
         let open_tabs = self
             .tabs
@@ -3783,38 +3836,76 @@ impl ControllerApp {
         let fill = if selected {
             theme::BG_HOVER
         } else if hovered {
-            theme::BG_PANEL
-        } else {
             theme::BG_SURFACE
+        } else {
+            theme::BG_PANEL
         };
-        let inner_w = ui.available_width();
+        let stroke = if selected {
+            egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER)
+        } else if hovered {
+            theme::stroke_border()
+        } else {
+            theme::stroke_border_subtle()
+        };
+        let pad_x: i8 = 10;
+        let pad_y: i8 = 8;
+        // Subtract horizontal inner_margin + stroke so the frame never overflows the rail clip.
+        let inner_w = (outer_w - (pad_x as f32 * 2.0) - 2.0).max(144.0);
         let response = ui
             .push_id(("machine-row", node.id.as_str()), |ui| {
                 let frame_resp = egui::Frame::new()
                     .fill(fill)
-                    .stroke(if selected {
-                        theme::stroke_border()
-                    } else {
-                        theme::stroke_border_subtle()
-                    })
-                    .inner_margin(egui::Margin::symmetric(
-                        theme::SPACE_SM as i8,
-                        theme::SPACE_XS as i8,
-                    ))
+                    .stroke(stroke)
+                    .inner_margin(egui::Margin::symmetric(pad_x, pad_y))
                     .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
                     .show(ui, |ui| {
                         ui.set_width(inner_w);
                         ui.set_max_width(inner_w);
-                        let (name_rect, badge_rect) = machine_name_and_status(
-                            ui,
-                            &node.name,
-                            node.online,
-                            theme::TEXT_PRIMARY,
-                            false,
+                        let name_color = if node.online {
+                            theme::TEXT_PRIMARY
+                        } else {
+                            theme::TEXT_MUTED
+                        };
+                        let name_resp = ui.add(
+                            egui::Label::new(theme::medium_text(
+                                &node.name,
+                                theme::BODY_SIZE,
+                                name_color,
+                            ))
+                            .wrap()
+                            .sense(egui::Sense::hover()),
                         );
+                        let name_resp = name_resp.on_hover_text(&node.name);
+                        ui.add_space(4.0);
+                        let badge_rect = ui
+                            .horizontal(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                                let badge = online_pill(ui, node.online);
+                                if node.online && node.has_display == Some(false) {
+                                    ui.label(
+                                        egui::RichText::new("Headless")
+                                            .size(11.5)
+                                            .color(theme::TEXT_FAINT),
+                                    );
+                                }
+                                if open_tabs > 0 {
+                                    let tab_lbl = if open_tabs == 1 {
+                                        "1 tab".to_string()
+                                    } else {
+                                        format!("{open_tabs} tabs")
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(tab_lbl)
+                                            .size(11.5)
+                                            .color(theme::ACCENT_HOVER),
+                                    );
+                                }
+                                badge.rect
+                            })
+                            .inner;
                         self.debug_layout.note_visible(
                             &format!("nav_name:{}", node.id),
-                            name_rect,
+                            name_resp.rect,
                             ui.clip_rect(),
                         );
                         self.debug_layout.note_visible(
@@ -3822,17 +3913,19 @@ impl ControllerApp {
                             badge_rect,
                             ui.clip_rect(),
                         );
-                        ui.label(theme::muted_text(node_presence_label(
-                            node.online,
-                            node.has_display,
-                        )));
-                        if open_tabs == 1 {
-                            ui.label(theme::muted_text("1 tab open"));
-                        } else if open_tabs > 1 {
-                            ui.label(theme::muted_text(format!("{open_tabs} tabs open")));
-                        }
                     })
                     .response;
+                if selected {
+                    let bar = egui::Rect::from_min_max(
+                        egui::pos2(frame_resp.rect.left() + 2.0, frame_resp.rect.top() + 9.0),
+                        egui::pos2(frame_resp.rect.left() + 4.5, frame_resp.rect.bottom() - 9.0),
+                    );
+                    ui.painter().rect_filled(
+                        bar,
+                        egui::CornerRadius::same(2),
+                        theme::ACCENT,
+                    );
+                }
                 let id = ui.id().with("machine-row-focus").with(node.id.as_str());
                 ui.interact(frame_resp.rect, id, egui::Sense::click())
             })
@@ -3858,68 +3951,87 @@ impl ControllerApp {
         ui.vertical(|ui| {
             ui.set_width(content_w);
             ui.set_max_width(content_w);
-            let (name_rect, badge_rect) =
-                machine_name_and_status(ui, &node.name, node.online, theme::TEXT_PRIMARY, true);
+            ui.add_space(4.0);
+
+            // Hero header: crisp title + compact single metadata row (zero repeated Online/Offline).
+            let name_resp = ui
+                .add(
+                    egui::Label::new(
+                        theme::semibold_text(&node.name, 22.0, theme::TEXT_PRIMARY)
+                            .extra_letter_spacing(-0.3),
+                    )
+                    .wrap()
+                    .sense(egui::Sense::hover()),
+                )
+                .on_hover_text(&node.name);
+            ui.add_space(6.0);
+
+            let badge_rect = ui
+                .horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                    let badge = online_pill(ui, node.online);
+                    let host = [node.hostname.as_str(), node.os.as_str(), node.arch.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ");
+                    if !host.is_empty() {
+                        ui.label(theme::muted_text(host));
+                    }
+                    let access_lbl = access_summary(&node.access, node.effective);
+                    subtle_chip(ui, &access_lbl, theme::TEXT_MUTED);
+                    if !self.preview_ui && !self.mock {
+                        let local = model::inspect_local_grant(
+                            &self.config_dir,
+                            &node.id,
+                            self.controller_id.as_deref(),
+                        );
+                        let (grant_text, grant_color, dot_color) = match &local {
+                            LocalGrantBadge::Active { summary, .. } => {
+                                (format!("Grant · {summary}"), theme::SUCCESS, theme::SUCCESS)
+                            }
+                            LocalGrantBadge::Expired { summary } => {
+                                (format!("Grant · {summary}"), theme::WARN, theme::WARN)
+                            }
+                            LocalGrantBadge::GranteeMismatch { summary } => {
+                                (format!("Grant · {summary}"), theme::DANGER, theme::DANGER)
+                            }
+                            LocalGrantBadge::Missing => (
+                                "No local grant".to_string(),
+                                theme::WARN,
+                                theme::WARN,
+                            ),
+                            LocalGrantBadge::Error(_) => (
+                                "Grant unreadable".to_string(),
+                                theme::DANGER,
+                                theme::DANGER,
+                            ),
+                        };
+                        status_pill(ui, &grant_text, grant_color, Some(dot_color));
+                    }
+                    badge.rect
+                })
+                .inner;
+
             self.debug_layout
-                .note_visible("detail_name", name_rect, clip);
+                .note_visible("detail_name", name_resp.rect, clip);
             self.debug_layout
                 .note_visible("detail_badge", badge_rect, clip);
-            let host = [node.hostname.as_str(), node.os.as_str(), node.arch.as_str()]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let presence = node_presence_label(node.online, node.has_display);
-            let subtitle = if host.is_empty() {
-                presence.to_string()
-            } else {
-                format!("{presence} · {host}")
-            };
-            ui.label(theme::muted_text(&subtitle));
-            ui.label(theme::muted_text(format!(
-                "Access: {}",
-                access_summary(&node.access, node.effective)
-            )));
-            if !self.preview_ui && !self.mock {
-                let badge = model::inspect_local_grant(
-                    &self.config_dir,
-                    &node.id,
-                    self.controller_id.as_deref(),
-                );
-                let (grant_text, grant_color, dot_color) = match &badge {
-                    LocalGrantBadge::Active { summary, policy } => (
-                        format!("Grant: {summary} · {policy}"),
-                        theme::TEXT_BODY,
-                        theme::SUCCESS,
-                    ),
-                    LocalGrantBadge::Expired { summary } => (
-                        format!("Grant: {summary}"),
-                        theme::WARN,
-                        theme::WARN,
-                    ),
-                    LocalGrantBadge::GranteeMismatch { summary } => (
-                        format!("Grant: {summary}"),
-                        theme::DANGER,
-                        theme::DANGER,
-                    ),
-                    LocalGrantBadge::Missing => (
-                        "Grant: missing — issue or paste a grant below".to_string(),
-                        theme::WARN,
-                        theme::WARN,
-                    ),
-                    LocalGrantBadge::Error(err) => (
-                        format!("Grant: unreadable ({err})"),
-                        theme::DANGER,
-                        theme::DANGER,
-                    ),
-                };
-                status_pill(ui, &grant_text, grant_color, Some(dot_color));
-            }
+
             if let Some(note) = display_note(node.has_display, node.effective) {
-                let resp = ui.add(egui::Label::new(theme::muted_text(note)).wrap());
+                ui.add_space(6.0);
+                let resp = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(note)
+                            .size(theme::BAR_SIZE)
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
                 self.debug_layout
                     .note_visible("display_note", resp.rect, clip);
             }
+
             let open_node_tabs: Vec<(TabId, &'static str)> = self
                 .tabs
                 .iter()
@@ -3927,15 +4039,27 @@ impl ControllerApp {
                 .map(|t| (t.id(), t.kind_label()))
                 .collect();
             if !open_node_tabs.is_empty() {
-                ui.add_space(theme::SPACE_XS);
+                ui.add_space(theme::SPACE_SM);
                 let mut jump_to: Option<TabId> = None;
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::muted_text("Open tabs:"));
+                    ui.label(
+                        egui::RichText::new("Active sessions")
+                            .size(theme::BAR_SIZE)
+                            .color(theme::TEXT_FAINT),
+                    );
                     for (tab_id, kind) in open_node_tabs {
-                        if ui
-                            .add(theme::secondary_button(&format!("{kind} #{tab_id}")))
-                            .clicked()
-                        {
+                        let chip = egui::Button::new(
+                            theme::medium_text(
+                                format!("{kind} #{tab_id}"),
+                                theme::BAR_SIZE,
+                                theme::ACCENT_HOVER,
+                            ),
+                        )
+                        .fill(theme::ACCENT_SOFT)
+                        .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER))
+                        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
+                        .min_size(egui::vec2(0.0, 24.0));
+                        if ui.add(chip).clicked() {
                             jump_to = Some(tab_id);
                         }
                     }
@@ -3944,41 +4068,54 @@ impl ControllerApp {
                     self.activate_tab(Some(ui.ctx()), tab_id);
                 }
             }
-            ui.add_space(theme::SPACE_MD);
-            let prompt = ui.label(theme::section_text("Choose how to connect"));
+
+            ui.add_space(theme::SPACE_LG);
+            let prompt = ui.label(
+                theme::semibold_text("CONNECT", 11.0, theme::TEXT_FAINT)
+                    .extra_letter_spacing(0.8),
+            );
             self.debug_layout
                 .note_visible("connect_prompt", prompt.rect, clip);
-            if self.preview_ui {
-                ui.label(theme::muted_text(
-                    "Sample actions for layout review. This is not a live session.",
-                ));
-            } else {
-                ui.label(theme::muted_text(
-                    "Start a terminal, files, or desktop tab when the machine allows it.",
-                ));
-            }
             ui.add_space(theme::SPACE_SM);
             self.session_actions(ui, node, false);
+
             if !self.preview_ui && !self.mock {
-                ui.add_space(theme::SPACE_SM);
+                ui.add_space(theme::SPACE_MD);
                 self.grant_panel(ui, node);
             }
-            ui.add_space(theme::SPACE_LG);
-            let details = egui::CollapsingHeader::new("Details")
-                .default_open(false)
-                .show(ui, |ui| {
+            ui.add_space(theme::SPACE_MD);
+            let details = egui::CollapsingHeader::new(theme::medium_text(
+                "Details",
+                theme::SECONDARY_SIZE,
+                theme::TEXT_MUTED,
+            ))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(theme::SPACE_XS);
+                theme::card_frame().show(ui, |ui| {
+                    ui.set_width((content_w - 28.0).max(160.0));
                     if !node.id.is_empty() {
-                        ui.label(theme::muted_text("Node id"));
+                        ui.label(
+                            egui::RichText::new("Node ID")
+                                .size(11.5)
+                                .color(theme::TEXT_FAINT),
+                        );
                         truncated_copy_line(ui, &node.id, &mut self.notice);
                         self.debug_layout.note_item("detail_node_id", ui.min_rect());
                     }
-                    if !node.version.is_empty() {
-                        ui.label(theme::muted_text(format!("Version: {}", node.version)));
-                    }
-                    if !node.owner.is_empty() {
-                        ui.label(theme::muted_text(format!("Owner: {}", node.owner)));
+                    if !node.version.is_empty() || !node.owner.is_empty() {
+                        ui.add_space(theme::SPACE_XS);
+                        ui.horizontal_wrapped(|ui| {
+                            if !node.version.is_empty() {
+                                ui.label(theme::muted_text(format!("Version {}", node.version)));
+                            }
+                            if !node.owner.is_empty() {
+                                ui.label(theme::muted_text(format!("Owner {}", node.owner)));
+                            }
+                        });
                     }
                 });
+            });
             self.debug_layout
                 .note_item("details", details.header_response.rect);
             self.debug_layout
@@ -4012,7 +4149,6 @@ impl ControllerApp {
                         response.rect,
                         clip,
                     );
-                    // Keep session-page buttons from taking Enter away from the terminal.
                     if response.has_focus() {
                         response.surrender_focus();
                     }
@@ -4029,8 +4165,6 @@ impl ControllerApp {
             let avail = innermost_avail(ui);
             let buttons = card_buttons(node.online, node.has_display, node.effective);
             let (cols, card_w) = model::connect_card_layout(avail, buttons.len());
-            // Rows of horizontal groups shrink to content. A Grid inside a
-            // tall ScrollArea stretches the last row through the leftover page.
             for row in buttons.chunks(cols) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
@@ -4044,22 +4178,23 @@ impl ControllerApp {
                             ui,
                             ("connect-card", node.id.as_str(), button.label),
                             card_w,
+                            button.kind,
                             button.label,
                             blurb,
                             &action,
                         );
+                        let card_key = format!("action_card:{}:{}", node.id, button.label);
                         self.debug_layout.note_button_raw_vis(
                             &format!("action_btn:{}:{}", node.id, button.label),
                             response.rect,
                             clip,
                         );
-                        self.debug_layout.note_visible(
-                            &format!("action_card:{}:{}", node.id, button.label),
-                            response.rect,
-                            clip,
-                        );
-                        self.debug_layout.note_focus(
-                            &format!("action_card:{}:{}", node.id, button.label),
+                        self.debug_layout
+                            .note_visible(&card_key, response.rect, clip);
+                        paint_and_note_focus_ring(
+                            &mut self.debug_layout,
+                            ui,
+                            &card_key,
                             &response,
                             clip,
                         );
@@ -4074,14 +4209,24 @@ impl ControllerApp {
                 ui.add_space(gap);
             }
         }
-        for (label, reason) in disabled {
-            let resp =
-                ui.add(egui::Label::new(theme::muted_text(format!("{label}: {reason}"))).wrap());
-            self.debug_layout.note_visible(
-                &format!("action_reason:{}:{label}", node.id),
-                resp.rect,
-                clip,
-            );
+        // Only print inline capability explanations when the machine is online;
+        // offline machines already show the Offline badge and card subtitles.
+        if node.online {
+            for (label, reason) in disabled {
+                let resp = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{label}: {reason}"))
+                            .size(theme::BAR_SIZE)
+                            .color(theme::TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                self.debug_layout.note_visible(
+                    &format!("action_reason:{}:{label}", node.id),
+                    resp.rect,
+                    clip,
+                );
+            }
         }
     }
 
@@ -4099,29 +4244,44 @@ impl ControllerApp {
                 ui.vertical_centered(|ui| {
                     ui.set_max_width(640.0);
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.add_space(4.0);
                         ui.label(theme::title_text("Settings"));
-                        ui.add_space(theme::SPACE_SM);
+                        ui.add_space(theme::SPACE_MD);
 
+                        // Account & Relay card
                         let panel_resp = theme::card_frame().show(ui, |ui| {
-                            ui.label(theme::section_text("Account & Relay"));
-                            ui.add_space(theme::SPACE_XS);
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                theme::semibold_text("ACCOUNT & RELAY", 11.0, theme::TEXT_FAINT)
+                                    .extra_letter_spacing(0.8),
+                            );
+                            ui.add_space(theme::SPACE_SM);
                             if self.preview_ui {
-                                ui.label(theme::muted_text("Mode: Isolated preview (not signed in)"));
+                                ui.label(theme::muted_text(
+                                    "Isolated preview mode (not signed in)",
+                                ));
                             } else {
-                                if let Some(user) = &self.user {
-                                    ui.label(theme::body_text(format!("Signed in as: {user}")));
-                                } else {
-                                    ui.label(theme::muted_text("Not signed in"));
-                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    if let Some(user) = &self.user {
+                                        ui.label(theme::medium_text(
+                                            user,
+                                            theme::BODY_SIZE,
+                                            theme::TEXT_PRIMARY,
+                                        ));
+                                    } else {
+                                        ui.label(theme::muted_text("Not signed in"));
+                                    }
+                                    subtle_chip(ui, &self.link, theme::TEXT_MUTED);
+                                });
                                 if !self.relay.is_empty() {
-                                    ui.label(theme::muted_text(format!("Relay: {}", self.relay)));
+                                    ui.label(theme::mono_bar_text(&self.relay));
                                 }
-                                ui.label(theme::muted_text(format!("Status: {}", self.link)));
                             }
-                            ui.add_space(theme::SPACE_XS);
+                            ui.add_space(theme::SPACE_SM);
                             ui.horizontal_wrapped(|ui| {
                                 if !self.preview_ui && self.user.is_some() {
-                                    let refresh = ui.add(theme::secondary_button("Refresh machines"));
+                                    let refresh =
+                                        ui.add(theme::secondary_button("Refresh machines"));
                                     self.debug_layout.note_visible(
                                         "settings_refresh",
                                         refresh.rect,
@@ -4147,116 +4307,180 @@ impl ControllerApp {
                                     do_quit = true;
                                 }
                             });
-
-                            ui.separator();
-                            ui.label(theme::section_text("This computer"));
-                            ui.label(theme::muted_text(&self.node_line));
-                            if self.preview_ui {
-                                ui.label(theme::muted_text(
-                                    "Start on login is disabled in isolated preview.",
-                                ));
-                            } else {
-                                let label = if self.autostart {
-                                    "Start on login: on"
-                                } else {
-                                    "Start on login: off"
-                                };
-                                let resp = ui.add(theme::secondary_button(label));
-                                self.debug_layout
-                                    .note_visible("settings_autostart", resp.rect, clip);
-                                self.debug_layout
-                                    .note_focus("settings_autostart", &resp, clip);
-                                if resp.clicked() {
-                                    self.toggle_autostart();
-                                }
-                            }
-
-                            ui.separator();
-                            ui.label(theme::section_text("Terminal"));
-                            if !self.preview_ui {
-                                let osc_label = if self.prefs.allow_osc52 {
-                                    "Terminal OSC 52 clipboard: on (≤64 KiB)"
-                                } else {
-                                    "Terminal OSC 52 clipboard: off"
-                                };
-                                let osc_resp = ui
-                                    .add(theme::secondary_button(osc_label))
-                                    .on_hover_text("Allow remote terminal programs to copy up to 64 KiB to the local clipboard via OSC 52. Off by default; persisted across sessions.");
-                                self.debug_layout
-                                    .note_visible("settings_osc52", osc_resp.rect, clip);
-                                self.debug_layout
-                                    .note_focus("settings_osc52", &osc_resp, clip);
-                                if osc_resp.clicked() {
-                                    self.prefs.allow_osc52 = !self.prefs.allow_osc52;
-                                    for tab in &mut self.tabs {
-                                        if let Tab::Terminal(t) = tab {
-                                            t.emulator.set_allow_osc52(self.prefs.allow_osc52);
-                                        }
-                                    }
-                                    save_controller_prefs(&self.config_dir, &self.prefs);
-                                }
-                            }
-
-                            ui.separator();
-                            ui.label(theme::section_text("Remote Desktop"));
-                            if !self.preview_ui {
-                                let clip_label = if self.prefs.desk_clipboard_sync {
-                                    "Desktop auto-sync clipboard: on"
-                                } else {
-                                    "Desktop auto-sync clipboard: off (manual only)"
-                                };
-                                let clip_resp = ui
-                                    .add(theme::secondary_button(clip_label))
-                                    .on_hover_text("When enabled, copies made after connecting sync automatically during control sessions (pre-existing clipboard text is never pushed on connect).");
-                                if clip_resp.clicked() {
-                                    self.prefs.desk_clipboard_sync =
-                                        !self.prefs.desk_clipboard_sync;
-                                    save_controller_prefs(&self.config_dir, &self.prefs);
-                                    self.send(Cmd::ClipboardSync {
-                                        enabled: self.prefs.desk_clipboard_sync,
-                                    });
-                                }
-                            }
-
-                            ui.separator();
-                            ui.label(theme::section_text("Keyboard Shortcuts"));
-                            ui.label(theme::muted_text(
-                                "Shortcuts pause when Desktop keyboard capture is active so remote keys are never intercepted.",
-                            ));
-                            egui::Grid::new("settings-shortcuts-grid")
-                                .num_columns(2)
-                                .spacing([theme::SPACE_LG, theme::SPACE_XS])
-                                .show(ui, |ui| {
-                                    for (keys, desc) in [
-                                        ("Ctrl+Shift+T", "New terminal tab"),
-                                        ("Ctrl+Shift+W", "Close active tab"),
-                                        ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"),
-                                        ("Ctrl+Shift+M", "Switch to Machines tab"),
-                                        ("Ctrl+,", "Open Settings tab"),
-                                        ("F11", "Toggle Desktop fullscreen"),
-                                        ("Ctrl+Alt+Shift", "Release Desktop keyboard capture"),
-                                    ] {
-                                        ui.label(theme::mono_bar_text(keys.to_string()));
-                                        ui.label(theme::body_text(desc));
-                                        ui.end_row();
-                                    }
-                                });
-
-                            ui.separator();
-                            ui.label(theme::muted_text(format!(
-                                "About · AgentLink controller {}",
-                                env!("CARGO_PKG_VERSION")
-                            )));
-                            if self.preview_ui {
-                                ui.label(theme::muted_text(
-                                    "This window is an isolated layout fixture. It is not a live account.",
-                                ));
-                            }
                         });
                         let panel_vis = visible_rect(panel_resp.response.rect, clip);
                         self.debug_layout
                             .note_visible("settings_panel", panel_resp.response.rect, clip);
                         self.debug_layout.page_rect = rect_xywh(panel_vis);
+
+                        ui.add_space(theme::SPACE_MD);
+
+                        // Preferences card
+                        theme::card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                theme::semibold_text("PREFERENCES", 11.0, theme::TEXT_FAINT)
+                                    .extra_letter_spacing(0.8),
+                            );
+                            ui.add_space(theme::SPACE_SM);
+
+                            // This computer / Start on login
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(theme::medium_text(
+                                        "Start on login",
+                                        theme::BODY_SIZE,
+                                        theme::TEXT_PRIMARY,
+                                    ));
+                                    ui.label(theme::muted_text(&self.node_line));
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if self.preview_ui {
+                                            subtle_chip(ui, "Preview", theme::TEXT_FAINT);
+                                        } else {
+                                            let resp = toggle_pill_button(ui, self.autostart);
+                                            self.debug_layout.note_visible(
+                                                "settings_autostart",
+                                                resp.rect,
+                                                clip,
+                                            );
+                                            self.debug_layout.note_focus(
+                                                "settings_autostart",
+                                                &resp,
+                                                clip,
+                                            );
+                                            if resp.clicked() {
+                                                self.toggle_autostart();
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+
+                            if !self.preview_ui {
+                                ui.add_space(theme::SPACE_SM);
+                                ui.separator();
+                                ui.add_space(theme::SPACE_SM);
+
+                                // Terminal OSC 52
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(theme::medium_text(
+                                            "Terminal OSC 52 clipboard",
+                                            theme::BODY_SIZE,
+                                            theme::TEXT_PRIMARY,
+                                        ));
+                                        ui.label(theme::muted_text(
+                                            "Allow remote programs to copy up to 64 KiB via OSC 52.",
+                                        ));
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let osc_resp =
+                                                toggle_pill_button(ui, self.prefs.allow_osc52);
+                                            self.debug_layout.note_visible(
+                                                "settings_osc52",
+                                                osc_resp.rect,
+                                                clip,
+                                            );
+                                            self.debug_layout.note_focus(
+                                                "settings_osc52",
+                                                &osc_resp,
+                                                clip,
+                                            );
+                                            if osc_resp.clicked() {
+                                                self.prefs.allow_osc52 = !self.prefs.allow_osc52;
+                                                for tab in &mut self.tabs {
+                                                    if let Tab::Terminal(t) = tab {
+                                                        t.emulator
+                                                            .set_allow_osc52(self.prefs.allow_osc52);
+                                                    }
+                                                }
+                                                save_controller_prefs(&self.config_dir, &self.prefs);
+                                            }
+                                        },
+                                    );
+                                });
+
+                                ui.add_space(theme::SPACE_SM);
+                                ui.separator();
+                                ui.add_space(theme::SPACE_SM);
+
+                                // Desktop clipboard sync
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(theme::medium_text(
+                                            "Desktop clipboard auto-sync",
+                                            theme::BODY_SIZE,
+                                            theme::TEXT_PRIMARY,
+                                        ));
+                                        ui.label(theme::muted_text(
+                                            "Sync new copies automatically during control sessions.",
+                                        ));
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let clip_resp = toggle_pill_button(
+                                                ui,
+                                                self.prefs.desk_clipboard_sync,
+                                            );
+                                            if clip_resp.clicked() {
+                                                self.prefs.desk_clipboard_sync =
+                                                    !self.prefs.desk_clipboard_sync;
+                                                save_controller_prefs(&self.config_dir, &self.prefs);
+                                                self.send(Cmd::ClipboardSync {
+                                                    enabled: self.prefs.desk_clipboard_sync,
+                                                });
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        });
+
+                        ui.add_space(theme::SPACE_MD);
+
+                        // Shortcuts card
+                        theme::card_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                theme::semibold_text("KEYBOARD SHORTCUTS", 11.0, theme::TEXT_FAINT)
+                                    .extra_letter_spacing(0.8),
+                            );
+                            ui.add_space(2.0);
+                            ui.label(theme::muted_text(
+                                "Paused automatically while Desktop keyboard capture is active.",
+                            ));
+                            ui.add_space(theme::SPACE_SM);
+                            egui::Grid::new("settings-shortcuts-grid")
+                                .num_columns(2)
+                                .spacing([theme::SPACE_LG, theme::SPACE_SM])
+                                .show(ui, |ui| {
+                                    for (keys, desc) in [
+                                        ("Ctrl+Shift+T", "New terminal tab"),
+                                        ("Ctrl+Shift+W", "Close active tab"),
+                                        ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous tab"),
+                                        ("Ctrl+Shift+M", "Switch to Machines"),
+                                        ("Ctrl+,", "Open Settings"),
+                                        ("F11", "Toggle Desktop fullscreen"),
+                                        ("Ctrl+Alt+Shift", "Release Desktop keyboard"),
+                                    ] {
+                                        keycap_pill(ui, keys);
+                                        ui.label(theme::body_text(desc));
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+
+                        ui.add_space(theme::SPACE_MD);
+                        ui.label(theme::muted_text(format!(
+                            "AgentLink Controller {}",
+                            env!("CARGO_PKG_VERSION")
+                        )));
                     });
                 });
             });
@@ -4360,12 +4584,36 @@ impl ControllerApp {
 
     fn machine_rail(&mut self, ui: &mut egui::Ui) {
         self.ensure_selection();
+        let online_count = self.nodes.iter().filter(|n| n.online).count();
+        let total_count = self.nodes.len();
+        let rail_inner_w = (model::MACHINE_RAIL_WIDTH - 20.0).floor().max(1.0);
+        ui.set_max_width(rail_inner_w);
         ui.horizontal(|ui| {
-            ui.label(theme::muted_text("Machines"));
+            ui.set_width(rail_inner_w);
+            ui.label(theme::semibold_text("MACHINES", 11.0, theme::TEXT_FAINT));
+            if total_count > 0 {
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!("{online_count}/{total_count}"))
+                        .size(11.0)
+                        .monospace()
+                        .color(theme::TEXT_FAINT),
+                );
+            }
             if !self.preview_ui {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let refresh = ui
-                        .add(theme::secondary_button("Refresh"))
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Refresh")
+                                    .size(11.5)
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .fill(egui::Color32::TRANSPARENT)
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
+                            .min_size(egui::vec2(0.0, 22.0)),
+                        )
                         .on_hover_text("Reload machine list");
                     self.debug_layout
                         .note_visible("rail_refresh", refresh.rect, ui.clip_rect());
@@ -4375,14 +4623,11 @@ impl ControllerApp {
                 });
             }
         });
-        ui.add_space(theme::SPACE_XS);
-        let rail_inner_w = (model::MACHINE_RAIL_WIDTH - theme::SPACE_MD * 2.0)
-            .floor()
-            .max(1.0);
-        ui.set_max_width(rail_inner_w);
-        let pair_reserve = 40.0;
+        ui.add_space(theme::SPACE_SM);
+        let pair_reserve = 42.0;
         let list_h = (ui.available_height() - pair_reserve).max(48.0);
-        let nodes = self.nodes.clone();
+        let nodes = self.sorted_nodes();
+        let row_w = (rail_inner_w - 4.0).max(168.0);
         egui::ScrollArea::vertical()
             .id_salt("machine-rail-list")
             .drag_to_scroll(false)
@@ -4390,10 +4635,10 @@ impl ControllerApp {
             .max_height(list_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width(rail_inner_w);
-                ui.set_width(rail_inner_w);
+                ui.set_max_width(row_w);
+                ui.set_width(row_w);
                 for node in &nodes {
-                    self.machine_row(ui, node);
+                    self.machine_row(ui, node, row_w);
                     ui.add_space(theme::SPACE_XS);
                 }
             });
@@ -4924,21 +5169,11 @@ impl ControllerApp {
             Tab::Files(f) if f.id == tab_id => Some(f),
             _ => None,
         }) {
+            // Slim top bar: title + nav + on-demand action toggles (`DESK-02`).
             ui.horizontal_wrapped(|ui| {
-                ui.label(theme::section_text(format!("{node_name} · files")));
-                if ui.add(theme::secondary_button("Close tab")).clicked() {
-                    close_tab_requested = true;
-                }
-            });
-            if !f.error.is_empty() {
-                banner(ui, &f.error, true);
-            }
-            if !f.notice.is_empty() {
-                banner(ui, &f.notice, false);
-            }
-
-            // Editable path bar + navigation buttons (`DESK-02`).
-            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                ui.label(theme::section_text(node_name.clone()));
+                subtle_chip(ui, "Files", theme::TEXT_MUTED);
                 if ui.add(theme::secondary_button("Up")).clicked() {
                     let path = model::parent_path(&f.dir);
                     pending_nav = Some(PendingFileNav::OpenDir {
@@ -4946,20 +5181,19 @@ impl ControllerApp {
                         path,
                     });
                 }
-                if ui.add(theme::secondary_button("Refresh")).clicked() {
-                    if !preview {
-                        f.loading = true;
-                        cmds.push(Cmd::List {
-                            session: tab_id,
-                            node: node_id.clone(),
-                            path: f.dir.clone(),
-                        });
-                    }
+                if ui.add(theme::secondary_button("Refresh")).clicked() && !preview {
+                    f.loading = true;
+                    cmds.push(Cmd::List {
+                        session: tab_id,
+                        node: node_id.clone(),
+                        path: f.dir.clone(),
+                    });
                 }
+                let path_w = (ui.available_width() - 280.0).clamp(120.0, 360.0);
                 let path_edit = ui.add(
                     egui::TextEdit::singleline(&mut f.path_input)
                         .font(egui::TextStyle::Monospace)
-                        .desired_width((ui.available_width() - 60.0).clamp(120.0, 380.0)),
+                        .desired_width(path_w),
                 );
                 let go_enter =
                     path_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -4971,7 +5205,153 @@ impl ControllerApp {
                         path: target.to_string(),
                     });
                 }
+                if can_write {
+                    let toggle = |ui: &mut egui::Ui, label: &str, active: bool| {
+                        ui.add(
+                            egui::Button::new(theme::medium_text(
+                                label,
+                                theme::BAR_SIZE,
+                                if active {
+                                    theme::ACCENT_HOVER
+                                } else {
+                                    theme::TEXT_BODY
+                                },
+                            ))
+                            .fill(if active {
+                                theme::ACCENT_SOFT
+                            } else {
+                                theme::BG_SURFACE
+                            })
+                            .stroke(if active {
+                                egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER)
+                            } else {
+                                theme::stroke_border_subtle()
+                            })
+                            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
+                            .min_size(egui::vec2(0.0, theme::BTN_TOOLBAR_H)),
+                        )
+                    };
+                    if toggle(ui, "+ Folder", f.tool_mode == FilesToolMode::NewFolder).clicked() {
+                        f.tool_mode = if f.tool_mode == FilesToolMode::NewFolder {
+                            FilesToolMode::None
+                        } else {
+                            FilesToolMode::NewFolder
+                        };
+                    }
+                    if toggle(ui, "+ File", f.tool_mode == FilesToolMode::NewFile).clicked() {
+                        f.tool_mode = if f.tool_mode == FilesToolMode::NewFile {
+                            FilesToolMode::None
+                        } else {
+                            FilesToolMode::NewFile
+                        };
+                    }
+                    if toggle(ui, "Upload", f.tool_mode == FilesToolMode::Upload).clicked() {
+                        f.tool_mode = if f.tool_mode == FilesToolMode::Upload {
+                            FilesToolMode::None
+                        } else {
+                            FilesToolMode::Upload
+                        };
+                    }
+                }
+                if ui.add(theme::secondary_button("Close")).clicked() {
+                    close_tab_requested = true;
+                }
             });
+            if !f.error.is_empty() {
+                banner(ui, &f.error, true);
+            }
+            if !f.notice.is_empty() {
+                banner(ui, &f.notice, false);
+            }
+
+            // On-demand single inline tool bar (replaces 4 permanently stacked inputs).
+            if can_write && f.tool_mode != FilesToolMode::None {
+                theme::card_frame().show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| match f.tool_mode {
+                        FilesToolMode::NewFolder => {
+                            ui.label(theme::muted_text("New folder"));
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut f.folder_name)
+                                    .hint_text("folder-name")
+                                    .desired_width(200.0),
+                            );
+                            let enter =
+                                edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if (enter || ui.add(theme::primary_button("Create")).clicked())
+                                && !f.folder_name.trim().is_empty()
+                                && !preview
+                            {
+                                let path = model::child_path(&f.dir, f.folder_name.trim());
+                                f.folder_name.clear();
+                                f.tool_mode = FilesToolMode::None;
+                                cmds.push(Cmd::Mkdir {
+                                    session: tab_id,
+                                    node: node_id.clone(),
+                                    path,
+                                });
+                            }
+                            if ui.add(theme::secondary_button("Cancel")).clicked() {
+                                f.tool_mode = FilesToolMode::None;
+                            }
+                        }
+                        FilesToolMode::NewFile => {
+                            ui.label(theme::muted_text("New file"));
+                            let edit = ui.add(
+                                egui::TextEdit::singleline(&mut f.new_file_name)
+                                    .hint_text("notes.txt")
+                                    .desired_width(200.0),
+                            );
+                            let enter =
+                                edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if (enter || ui.add(theme::primary_button("Create")).clicked())
+                                && !f.new_file_name.trim().is_empty()
+                            {
+                                let path = model::child_path(&f.dir, f.new_file_name.trim());
+                                f.new_file_name.clear();
+                                f.tool_mode = FilesToolMode::None;
+                                f.editor = Some(Editor::editable(path, String::new()));
+                            }
+                            if ui.add(theme::secondary_button("Cancel")).clicked() {
+                                f.tool_mode = FilesToolMode::None;
+                            }
+                        }
+                        FilesToolMode::Upload => {
+                            ui.label(theme::muted_text("Upload local file"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut f.upload_local)
+                                    .hint_text("/path/to/file (or drag & drop onto window)")
+                                    .desired_width(260.0),
+                            );
+                            if ui.add(theme::primary_button("Upload")).clicked()
+                                && !f.upload_local.trim().is_empty()
+                                && !preview
+                            {
+                                let local_path = std::path::PathBuf::from(f.upload_local.trim());
+                                match local_path.file_name().and_then(|s| s.to_str()) {
+                                    Some(fname) => {
+                                        let remote_path = model::child_path(&f.dir, fname);
+                                        f.upload_local.clear();
+                                        f.tool_mode = FilesToolMode::None;
+                                        cmds.push(Cmd::Upload {
+                                            session: tab_id,
+                                            node: node_id.clone(),
+                                            local_path,
+                                            remote_path,
+                                        });
+                                    }
+                                    None => {
+                                        f.error = "Enter a valid local file path to upload.".into()
+                                    }
+                                }
+                            }
+                            if ui.add(theme::secondary_button("Cancel")).clicked() {
+                                f.tool_mode = FilesToolMode::None;
+                            }
+                        }
+                        FilesToolMode::None => {}
+                    });
+                });
+            }
 
             // Clickable path breadcrumbs (`DESK-02`).
             {
@@ -4987,6 +5367,7 @@ impl ControllerApp {
                     .collect();
                 if !parts.is_empty() {
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
                         if ui.small_button(".").clicked() {
                             pending_nav = Some(PendingFileNav::OpenDir {
                                 node: node_id.clone(),
@@ -5018,151 +5399,181 @@ impl ControllerApp {
                 }
             }
 
-            if f.loading {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(theme::muted_text("Loading files…"));
-                });
-            } else if f.entries.is_empty() && f.error.is_empty() {
-                ui.label(theme::muted_text("This folder is empty."));
-            }
             let has_editor = f.editor.is_some();
             let list_h = if has_editor {
                 (ui.available_height() * 0.34).clamp(110.0, 240.0)
             } else {
-                (ui.available_height() - 120.0).max(160.0)
+                (ui.available_height() - 60.0).max(160.0)
             };
-            let list = egui::ScrollArea::vertical()
-                .id_salt(("files-list-scroll", tab_id))
-                .max_height(list_h)
+            let list_frame = egui::Frame::new()
+                .fill(theme::BG_PAGE)
+                .stroke(theme::stroke_border_subtle())
+                .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
+                .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {
-                    let mut entries = f.entries.clone();
-                    entries.sort_by(|left, right| {
-                        right
-                            .is_dir
-                            .cmp(&left.is_dir)
-                            .then_with(|| left.name.cmp(&right.name))
-                    });
-                    for entry in entries {
-                        ui.horizontal(|ui| {
-                            let label = if entry.is_dir {
-                                format!("{}/", entry.name)
-                            } else {
-                                format!("{}  ({} B)", entry.name, entry.size)
-                            };
-                            if ui.add(theme::secondary_button(&label)).clicked() {
-                                let path = model::child_path(&f.dir, &entry.name);
-                                if entry.is_dir {
-                                    pending_nav = Some(PendingFileNav::OpenDir {
-                                        node: node_id.clone(),
-                                        path,
-                                    });
-                                } else {
-                                    pending_nav = Some(PendingFileNav::OpenFile {
-                                        node: node_id.clone(),
-                                        path,
-                                        size: Some(entry.size),
-                                    });
+                    egui::ScrollArea::vertical()
+                        .id_salt(("files-list-scroll", tab_id))
+                        .max_height(list_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            let avail_w = ui.available_width();
+                            ui.set_width(avail_w);
+                            if f.loading && f.entries.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    ui.spinner();
+                                    ui.label(theme::muted_text("Loading files…"));
+                                });
+                            } else if f.entries.is_empty() && f.error.is_empty() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    ui.label(theme::muted_text("This folder is empty."));
+                                });
+                            }
+                            let mut entries = f.entries.clone();
+                            entries.sort_by(|left, right| {
+                                right
+                                    .is_dir
+                                    .cmp(&left.is_dir)
+                                    .then_with(|| left.name.cmp(&right.name))
+                            });
+                            for entry in entries {
+                                let row_h = 30.0;
+                                let (row_rect, _) = ui.allocate_exact_size(
+                                    egui::vec2(avail_w, row_h),
+                                    egui::Sense::hover(),
+                                );
+                                let row_hovered = ui.rect_contains_pointer(row_rect);
+                                if row_hovered {
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        egui::CornerRadius::same(6),
+                                        theme::BG_SURFACE,
+                                    );
                                 }
-                            }
-                            if !entry.is_dir
-                                && can_read
-                                && ui.add(theme::secondary_button("Download")).clicked()
-                                && !preview
-                            {
-                                let remote_path = model::child_path(&f.dir, &entry.name);
-                                let dir = download_dir_str.trim();
-                                let local_dir = if dir.is_empty() {
-                                    std::path::PathBuf::from(".")
+                                let mut row_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(row_rect.shrink2(egui::vec2(8.0, 0.0)))
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                row_ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
+                                let display_name = if entry.is_dir {
+                                    format!("{}/", entry.name)
                                 } else {
-                                    std::path::PathBuf::from(dir)
+                                    entry.name.clone()
                                 };
-                                let local_path = local_dir.join(&entry.name);
-                                cmds.push(Cmd::Download {
-                                    session: tab_id,
-                                    node: node_id.clone(),
-                                    remote_path,
-                                    local_path,
-                                });
+                                let name_col = if entry.is_dir {
+                                    theme::ACCENT_HOVER
+                                } else {
+                                    theme::TEXT_PRIMARY
+                                };
+                                let open_resp = row_ui.add(
+                                    egui::Button::new(theme::medium_text(
+                                        &display_name,
+                                        theme::SECONDARY_SIZE,
+                                        name_col,
+                                    ))
+                                    .fill(egui::Color32::TRANSPARENT)
+                                    .stroke(egui::Stroke::NONE)
+                                    .min_size(egui::vec2(0.0, 26.0)),
+                                );
+                                if open_resp.clicked() {
+                                    let path = model::child_path(&f.dir, &entry.name);
+                                    if entry.is_dir {
+                                        pending_nav = Some(PendingFileNav::OpenDir {
+                                            node: node_id.clone(),
+                                            path,
+                                        });
+                                    } else {
+                                        pending_nav = Some(PendingFileNav::OpenFile {
+                                            node: node_id.clone(),
+                                            path,
+                                            size: Some(entry.size),
+                                        });
+                                    }
+                                }
+                                row_ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                                        if can_write
+                                            && ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new("Delete")
+                                                            .size(11.5)
+                                                            .color(theme::DANGER),
+                                                    )
+                                                    .fill(egui::Color32::TRANSPARENT)
+                                                    .stroke(egui::Stroke::NONE)
+                                                    .min_size(egui::vec2(0.0, 24.0)),
+                                                )
+                                                .clicked()
+                                        {
+                                            let path = model::child_path(&f.dir, &entry.name);
+                                            f.pending_delete = Some(path);
+                                        }
+                                        if !entry.is_dir
+                                            && can_read
+                                            && ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        egui::RichText::new("Download")
+                                                            .size(11.5)
+                                                            .color(theme::TEXT_MUTED),
+                                                    )
+                                                    .fill(egui::Color32::TRANSPARENT)
+                                                    .stroke(egui::Stroke::NONE)
+                                                    .min_size(egui::vec2(0.0, 24.0)),
+                                                )
+                                                .clicked()
+                                            && !preview
+                                        {
+                                            let remote_path = model::child_path(&f.dir, &entry.name);
+                                            let dir = download_dir_str.trim();
+                                            let local_dir = if dir.is_empty() {
+                                                std::path::PathBuf::from(".")
+                                            } else {
+                                                std::path::PathBuf::from(dir)
+                                            };
+                                            let local_path = local_dir.join(&entry.name);
+                                            cmds.push(Cmd::Download {
+                                                session: tab_id,
+                                                node: node_id.clone(),
+                                                remote_path,
+                                                local_path,
+                                            });
+                                        }
+                                        if !entry.is_dir {
+                                            ui.label(theme::mono_bar_text(format_bytes(
+                                                entry.size,
+                                            )));
+                                        }
+                                    },
+                                );
                             }
-                            if can_write && ui.add(theme::secondary_button("Delete")).clicked() {
-                                let path = model::child_path(&f.dir, &entry.name);
-                                f.pending_delete = Some(path);
-                            }
-                        });
-                    }
+                        })
                 });
-            let mut page = visible_rect(list.inner_rect, clip);
-            if can_write {
+            let mut page = visible_rect(list_frame.inner.inner_rect, clip);
+            if can_read {
                 ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut f.folder_name)
-                            .hint_text("New folder name")
-                            .desired_width(150.0),
+                    ui.label(
+                        egui::RichText::new("Downloads:")
+                            .size(theme::BAR_SIZE)
+                            .color(theme::TEXT_FAINT),
                     );
-                    if ui.add(theme::secondary_button("Create folder")).clicked()
-                        && !f.folder_name.trim().is_empty()
-                        && !preview
-                    {
-                        let path = model::child_path(&f.dir, f.folder_name.trim());
-                        f.folder_name.clear();
-                        cmds.push(Cmd::Mkdir {
-                            session: tab_id,
-                            node: node_id.clone(),
-                            path,
-                        });
-                    }
                     ui.add(
-                        egui::TextEdit::singleline(&mut f.new_file_name)
-                            .hint_text("New file name")
-                            .desired_width(150.0),
+                        egui::TextEdit::singleline(download_dir_str)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(200.0),
                     );
-                    if ui.add(theme::secondary_button("New file")).clicked()
-                        && !f.new_file_name.trim().is_empty()
-                    {
-                        let path = model::child_path(&f.dir, f.new_file_name.trim());
-                        f.new_file_name.clear();
-                        f.editor = Some(Editor::editable(path, String::new()));
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut f.upload_local)
-                            .hint_text("Local file path to upload (or drag-and-drop file here)")
-                            .desired_width(260.0),
-                    );
-                    if ui.add(theme::secondary_button("Upload")).clicked()
-                        && !f.upload_local.trim().is_empty()
-                        && !preview
-                    {
-                        let local_path = std::path::PathBuf::from(f.upload_local.trim());
-                        match local_path.file_name().and_then(|s| s.to_str()) {
-                            Some(fname) => {
-                                let remote_path = model::child_path(&f.dir, fname);
-                                f.upload_local.clear();
-                                cmds.push(Cmd::Upload {
-                                    session: tab_id,
-                                    node: node_id.clone(),
-                                    local_path,
-                                    remote_path,
-                                });
-                            }
-                            None => f.error = "Enter a valid local file path to upload.".into(),
-                        }
-                    }
-                    if can_read {
-                        ui.label(theme::muted_text("Save downloads to:"));
-                        ui.add(
-                            egui::TextEdit::singleline(download_dir_str).desired_width(180.0),
+                    if can_write {
+                        ui.label(
+                            egui::RichText::new("Drop files anywhere to upload")
+                                .size(theme::BAR_SIZE)
+                                .color(theme::TEXT_FAINT),
                         );
                     }
-                });
-            } else if can_read {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(theme::muted_text("Save downloads to:"));
-                    ui.add(
-                        egui::TextEdit::singleline(download_dir_str).desired_width(220.0),
-                    );
                 });
             }
 
@@ -8073,68 +8484,124 @@ fn status_pill(
         .response
 }
 
-/// Name on its own row (wraps, full text in the tooltip). Status pill on
-/// the next row so a long name cannot clip the badge.
-fn machine_name_and_status(
-    ui: &mut egui::Ui,
-    name: &str,
-    online: bool,
-    color: egui::Color32,
-    heading: bool,
-) -> (egui::Rect, egui::Rect) {
-    let size = if heading {
-        theme::TITLE_SIZE
-    } else {
-        theme::BODY_SIZE
-    };
-    let name_resp = ui.add(
-        egui::Label::new(egui::RichText::new(name).size(size).color(color).strong())
-            .wrap()
-            .sense(egui::Sense::hover()),
-    );
-    let name_resp = name_resp.on_hover_text(name);
-    let badge_resp = online_pill(ui, online);
-    (name_resp.rect, badge_resp.rect)
-}
-
 fn online_pill(ui: &mut egui::Ui, online: bool) -> egui::Response {
-    let (label, color) = if online {
-        ("ONLINE", theme::SUCCESS)
+    let (label, fill, dot_color, text_color) = if online {
+        ("Online", theme::SUCCESS_SOFT, theme::SUCCESS, theme::SUCCESS)
     } else {
-        ("OFFLINE", theme::TEXT_FAINT)
+        ("Offline", theme::BG_SURFACE, theme::TEXT_FAINT, theme::TEXT_MUTED)
     };
     egui::Frame::new()
-        .fill(egui::Color32::TRANSPARENT)
-        .stroke(theme::stroke_border_subtle())
-        .inner_margin(egui::Margin::symmetric(
-            theme::SPACE_SM as i8,
-            theme::SPACE_XS as i8,
-        ))
-        .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
+        .fill(fill)
+        .stroke(if online {
+            egui::Stroke::NONE
+        } else {
+            theme::stroke_border_subtle()
+        })
+        .inner_margin(egui::Margin::symmetric(9, 2))
+        .corner_radius(egui::CornerRadius::same(99))
         .show(ui, |ui| {
+            ui.set_min_width(50.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_XS, 0.0);
+                ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
                 let (resp, painter) = ui.allocate_painter(
                     egui::vec2(theme::STATUS_DOT, theme::STATUS_DOT),
                     egui::Sense::hover(),
                 );
-                painter.circle_filled(resp.rect.center(), theme::STATUS_DOT * 0.5, color);
-                ui.label(
-                    egui::RichText::new(label)
-                        .size(theme::SECONDARY_SIZE)
-                        .color(theme::TEXT_MUTED),
-                );
+                painter.circle_filled(resp.rect.center(), 3.2, dot_color);
+                ui.label(theme::medium_text(label, 12.0, text_color));
             });
         })
         .response
 }
 
+fn subtle_chip(ui: &mut egui::Ui, text: &str, color: egui::Color32) -> egui::Response {
+    egui::Frame::new()
+        .fill(theme::BG_SURFACE)
+        .stroke(theme::stroke_border_subtle())
+        .inner_margin(egui::Margin::symmetric(8, 2))
+        .corner_radius(egui::CornerRadius::same(99))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(text)
+                    .size(11.5)
+                    .color(color),
+            );
+        })
+        .response
+}
+
+fn toggle_pill_button(ui: &mut egui::Ui, on: bool) -> egui::Response {
+    let (label, fill, stroke, text_color) = if on {
+        (
+            "On",
+            theme::ACCENT_SOFT,
+            egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER),
+            theme::ACCENT_HOVER,
+        )
+    } else {
+        (
+            "Off",
+            theme::BG_PANEL,
+            theme::stroke_border_subtle(),
+            theme::TEXT_MUTED,
+        )
+    };
+    ui.add(
+        egui::Button::new(theme::medium_text(label, theme::BAR_SIZE, text_color))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::same(99))
+            .min_size(egui::vec2(52.0, 26.0)),
+    )
+}
+
+fn keycap_pill(ui: &mut egui::Ui, keys: &str) {
+    egui::Frame::new()
+        .fill(theme::BG_PANEL)
+        .stroke(theme::stroke_border())
+        .inner_margin(egui::Margin::symmetric(7, 3))
+        .corner_radius(egui::CornerRadius::same(5))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(keys)
+                    .size(11.5)
+                    .monospace()
+                    .color(theme::TEXT_BODY),
+            );
+        });
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 fn action_card_blurb(kind: CardButtonKind) -> &'static str {
     match kind {
-        CardButtonKind::Terminal => "Open a shell on this machine.",
-        CardButtonKind::Files => "Browse and transfer files.",
-        CardButtonKind::ViewDesktop => "Watch the remote display.",
-        CardButtonKind::ControlDesktop => "Control the remote display.",
+        CardButtonKind::Terminal => "Interactive shell session",
+        CardButtonKind::Files => "Browse, edit & transfer files",
+        CardButtonKind::ViewDesktop => "Watch remote screen",
+        CardButtonKind::ControlDesktop => "Full mouse & keyboard control",
+    }
+}
+
+fn action_card_icon(kind: CardButtonKind) -> TabIcon {
+    match kind {
+        CardButtonKind::Terminal => TabIcon::Terminal,
+        CardButtonKind::Files => TabIcon::Files,
+        CardButtonKind::ViewDesktop => TabIcon::Desktop { control: false },
+        CardButtonKind::ControlDesktop => TabIcon::Desktop { control: true },
     }
 }
 
@@ -8142,32 +8609,132 @@ fn action_card(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash,
     width: f32,
+    kind: CardButtonKind,
     label: &str,
     blurb: &str,
     action: &Action,
 ) -> egui::Response {
-    // Native egui Button so Tab/Enter use built-in focus (widgets.active 2px ring).
-    // Do not pin fill/stroke — that would hide the focused stroke.
-    let color = if action.enabled {
-        theme::TEXT_BODY
+    let height = 84.0_f32;
+    let sense = if action.enabled {
+        egui::Sense::click()
     } else {
-        theme::TEXT_FAINT
+        egui::Sense::hover()
     };
-    let text = format!("{label}\n{blurb}\n{}", action.reason);
-    let btn = egui::Button::new(
-        egui::RichText::new(text)
-            .size(theme::BODY_SIZE)
-            .color(color),
-    )
-    .wrap_mode(egui::TextWrapMode::Wrap)
-    .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
-    .min_size(egui::vec2(width, 88.0));
-    let inner = ui.push_id(id, |ui| {
-        ui.set_min_width(width);
-        ui.set_max_width(width);
-        ui.add_enabled(action.enabled, btn)
-    });
-    let mut response = inner.inner.on_hover_text(action.reason);
+    let response = ui
+        .push_id(id, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
+            let hovered = action.enabled && resp.hovered();
+            let pressed = action.enabled && resp.is_pointer_button_down_on();
+            let painter = ui.painter();
+
+            let (fill, stroke) = if !action.enabled {
+                (theme::BG_PAGE, theme::stroke_border_subtle())
+            } else if pressed {
+                (theme::BG_HOVER, egui::Stroke::new(1.0_f32, theme::ACCENT))
+            } else if hovered {
+                (theme::BG_HOVER, egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER))
+            } else {
+                (theme::BG_SURFACE, theme::stroke_border_subtle())
+            };
+            painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS_CARD), fill);
+            painter.rect_stroke(
+                rect,
+                egui::CornerRadius::same(theme::RADIUS_CARD),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+
+            // Left crisp icon badge
+            let icon_size = 36.0_f32;
+            let icon_plate = egui::Rect::from_center_size(
+                egui::pos2(rect.left() + 14.0 + icon_size * 0.5, rect.center().y),
+                egui::vec2(icon_size, icon_size),
+            );
+            let (plate_fill, icon_fg) = if !action.enabled {
+                (theme::BG_SURFACE, theme::TEXT_FAINT)
+            } else if hovered {
+                (theme::ACCENT_BG, theme::TEXT_ON_ACCENT)
+            } else {
+                (theme::ACCENT_SOFT, theme::ACCENT_HOVER)
+            };
+            painter.rect_filled(icon_plate, egui::CornerRadius::same(8), plate_fill);
+            tabs::paint_tab_icon(
+                painter,
+                icon_plate.shrink(9.5),
+                action_card_icon(kind),
+                icon_fg,
+            );
+
+            // Title + single concise subtitle (no duplicated blurb/reason)
+            let text_left = icon_plate.right() + 12.0;
+            let text_right = rect.right() - if action.enabled { 28.0 } else { 14.0 };
+            let text_w = (text_right - text_left).max(40.0);
+            let title_color = if action.enabled {
+                theme::TEXT_PRIMARY
+            } else {
+                theme::TEXT_FAINT
+            };
+            let sub_text = if action.enabled { blurb } else { action.reason };
+            let sub_color = if action.enabled {
+                theme::TEXT_MUTED
+            } else {
+                theme::TEXT_FAINT
+            };
+
+            let title_galley = painter.layout(
+                label.to_owned(),
+                egui::FontId::new(14.5, theme::font_semibold()),
+                title_color,
+                text_w,
+            );
+            let sub_galley = painter.layout(
+                sub_text.to_owned(),
+                egui::FontId::proportional(12.2),
+                sub_color,
+                text_w,
+            );
+            let gap = 3.0_f32;
+            let block_h = title_galley.size().y + gap + sub_galley.size().y;
+            let top_y = rect.center().y - block_h * 0.5;
+            let text_clip = egui::Rect::from_min_max(
+                egui::pos2(text_left, rect.top() + 6.0),
+                egui::pos2(text_right, rect.bottom() - 6.0),
+            );
+            let clipped = painter.with_clip_rect(text_clip);
+            clipped.galley(egui::pos2(text_left, top_y), title_galley.clone(), title_color);
+            clipped.galley(
+                egui::pos2(text_left, top_y + title_galley.size().y + gap),
+                sub_galley,
+                sub_color,
+            );
+
+            // Subtle right chevron when enabled
+            if action.enabled {
+                let cx = rect.right() - 15.0;
+                let cy = rect.center().y;
+                let chev_col = if hovered {
+                    theme::TEXT_PRIMARY
+                } else {
+                    theme::TEXT_FAINT
+                };
+                let chev_stroke = egui::Stroke::new(1.5_f32, chev_col);
+                painter.line_segment(
+                    [egui::pos2(cx - 2.5, cy - 4.5), egui::pos2(cx + 2.0, cy)],
+                    chev_stroke,
+                );
+                painter.line_segment(
+                    [egui::pos2(cx + 2.0, cy), egui::pos2(cx - 2.5, cy + 4.5)],
+                    chev_stroke,
+                );
+            }
+
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            resp
+        })
+        .inner;
+    let mut response = response.on_hover_text(action.reason);
     if !action.enabled {
         response = response.on_disabled_hover_text(action.reason);
     }
@@ -8193,18 +8760,24 @@ fn centered_singleline<'a>(
     let vpad = super::field_pad::text_edit_v_margin(theme::BTN_PRIMARY_H, font_size, ppp);
     // egui Margin uses i8; clamp to a sane range for extreme DPI.
     let v = vpad.round().clamp(0.0, 40.0) as i8;
+    let avail_w = ui.available_width();
+    let desired_w = if avail_w.is_finite() {
+        (avail_w - theme::BTN_PAD_X * 2.0).max(80.0)
+    } else {
+        320.0
+    };
     egui::TextEdit::singleline(text)
         .password(secret)
-        .desired_width(f32::INFINITY)
+        .desired_width(desired_w)
         .min_size(egui::vec2(0.0, theme::BTN_PRIMARY_H))
         .margin(egui::Margin::symmetric(theme::BTN_PAD_X as i8, v))
 }
 
 fn style_text_edit(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     let mut visuals = ui.visuals().clone();
-    visuals.extreme_bg_color = theme::BG_SURFACE;
+    visuals.extreme_bg_color = theme::BG_INPUT;
     visuals.selection.bg_fill = theme::ACCENT_BG;
-    visuals.widgets.inactive.bg_stroke = theme::stroke_border_subtle();
+    visuals.widgets.inactive.bg_stroke = theme::stroke_border();
     visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
     visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
     ui.scope(|ui| {

@@ -104,63 +104,65 @@ pub const THEME: Theme = Theme::linear_dark();
 
 // —— Colors (single source) ————————————————————————————————————————————————
 
-pub const BG_PAGE: Color32 = Color32::from_rgb(0x08, 0x09, 0x0a);
-pub const BG_PANEL: Color32 = Color32::from_rgb(0x0f, 0x10, 0x11);
-pub const BG_SURFACE: Color32 = Color32::from_rgb(0x19, 0x1a, 0x1b);
-pub const BG_HOVER: Color32 = Color32::from_rgb(0x28, 0x28, 0x2c);
-pub const BG_TERMINAL: Color32 = Color32::from_rgb(0x0D, 0x0D, 0x12);
+pub const BG_PAGE: Color32 = Color32::from_rgb(0x09, 0x0b, 0x0f);
+pub const BG_PANEL: Color32 = Color32::from_rgb(0x10, 0x13, 0x1a);
+pub const BG_SURFACE: Color32 = Color32::from_rgb(0x15, 0x19, 0x23);
+pub const BG_HOVER: Color32 = Color32::from_rgb(0x1d, 0x23, 0x32);
+pub const BG_INPUT: Color32 = Color32::from_rgb(0x0c, 0x0f, 0x15);
+pub const BG_TERMINAL: Color32 = Color32::from_rgb(0x0b, 0x0e, 0x14);
 pub const TAB_STRIP_BG: Color32 = BG_PAGE;
 pub const TAB_ACTIVE_BG: Color32 = BG_PANEL;
 pub const TAB_HOVER_BG: Color32 = BG_SURFACE;
 
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xf7, 0xf8, 0xf8);
-pub const TEXT_BODY: Color32 = Color32::from_rgb(0xd0, 0xd6, 0xe0);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8a, 0x8f, 0x98);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x62, 0x66, 0x6d);
+pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xf3, 0xf5, 0xf8);
+pub const TEXT_BODY: Color32 = Color32::from_rgb(0xd0, 0xd7, 0xe3);
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x8b, 0x95, 0xa7);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5c, 0x65, 0x77);
 
-pub const ACCENT: Color32 = Color32::from_rgb(0x71, 0x70, 0xff);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x82, 0x8f, 0xff);
-pub const ACCENT_BG: Color32 = Color32::from_rgb(0x5e, 0x6a, 0xd2);
+pub const ACCENT: Color32 = Color32::from_rgb(0x6e, 0x7b, 0xf2);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x81, 0x8c, 0xf8);
+pub const ACCENT_BG: Color32 = Color32::from_rgb(0x5b, 0x67, 0xe6);
 
-pub const SUCCESS: Color32 = Color32::from_rgb(0x27, 0xa6, 0x44);
-pub const WARN: Color32 = Color32::from_rgb(0xf5, 0xa6, 0x23);
-pub const DANGER: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
+pub const SUCCESS: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
+pub const WARN: Color32 = Color32::from_rgb(0xf5, 0x9e, 0x0b);
+pub const DANGER: Color32 = Color32::from_rgb(0xef, 0x44, 0x44);
 
-/// `rgba(255,255,255,0.08)` → alpha 20 (premultiplied).
-pub const BORDER: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 20);
-/// `rgba(255,255,255,0.05)` → alpha 13 (premultiplied).
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgba_premultiplied(13, 13, 13, 13);
+/// Crisp elevated border (`rgba(255,255,255,0.14)`).
+pub const BORDER: Color32 = Color32::from_rgba_premultiplied(36, 39, 46, 36);
+/// Subtle hairline divider (`rgba(255,255,255,0.08)`).
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgba_premultiplied(21, 23, 28, 21);
 
 /// Dark scrim over the remote canvas.
-pub const OVERLAY: Color32 = Color32::from_rgba_premultiplied(5, 6, 7, 170);
-pub const OVERLAY_STRONG: Color32 = Color32::from_rgba_premultiplied(7, 8, 9, 220);
-pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(0xf7, 0xf8, 0xf8);
+pub const OVERLAY: Color32 = Color32::from_rgba_premultiplied(5, 6, 9, 178);
+pub const OVERLAY_STRONG: Color32 = Color32::from_rgba_premultiplied(9, 11, 15, 228);
+pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
 pub const WATERMARK: Color32 = Color32::from_rgba_premultiplied(114, 117, 123, 140);
 pub const WATERMARK_STRONG: Color32 = Color32::from_rgba_premultiplied(180, 185, 194, 220);
-pub const SHADOW: Color32 = Color32::from_black_alpha(120);
+pub const SHADOW: Color32 = Color32::from_black_alpha(140);
 
-/// Danger / notice soft fills (tinted surfaces, still tokenized).
-pub const DANGER_SOFT: Color32 = Color32::from_rgba_premultiplied(32, 10, 11, 36);
-pub const SUCCESS_SOFT: Color32 = Color32::from_rgba_premultiplied(6, 23, 10, 36);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(28, 28, 63, 40);
+/// Semantic soft fills for badges, icon plates, and inline notices.
+pub const DANGER_SOFT: Color32 = Color32::from_rgba_premultiplied(46, 14, 16, 48);
+pub const SUCCESS_SOFT: Color32 = Color32::from_rgba_premultiplied(8, 36, 18, 44);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(22, 26, 58, 48);
+pub const ACCENT_BORDER: Color32 = Color32::from_rgba_premultiplied(52, 60, 128, 96);
 
 // RGB tuples for egui-free chrome math / ConnDot.
-pub const RGB_BG_PAGE: (u8, u8, u8) = (0x08, 0x09, 0x0a);
-pub const RGB_BG_PANEL: (u8, u8, u8) = (0x0f, 0x10, 0x11);
-pub const RGB_BG_SURFACE: (u8, u8, u8) = (0x19, 0x1a, 0x1b);
-pub const RGB_BG_HOVER: (u8, u8, u8) = (0x28, 0x28, 0x2c);
-pub const RGB_TEXT_PRIMARY: (u8, u8, u8) = (0xf7, 0xf8, 0xf8);
-pub const RGB_TEXT_BODY: (u8, u8, u8) = (0xd0, 0xd6, 0xe0);
-pub const RGB_TEXT_MUTED: (u8, u8, u8) = (0x8a, 0x8f, 0x98);
-pub const RGB_ACCENT: (u8, u8, u8) = (0x71, 0x70, 0xff);
-pub const RGB_SUCCESS: (u8, u8, u8) = (0x27, 0xa6, 0x44);
-pub const RGB_WARN: (u8, u8, u8) = (0xf5, 0xa6, 0x23);
-pub const RGB_DANGER: (u8, u8, u8) = (0xe5, 0x48, 0x4d);
+pub const RGB_BG_PAGE: (u8, u8, u8) = (0x09, 0x0b, 0x0f);
+pub const RGB_BG_PANEL: (u8, u8, u8) = (0x10, 0x13, 0x1a);
+pub const RGB_BG_SURFACE: (u8, u8, u8) = (0x15, 0x19, 0x23);
+pub const RGB_BG_HOVER: (u8, u8, u8) = (0x1d, 0x23, 0x32);
+pub const RGB_TEXT_PRIMARY: (u8, u8, u8) = (0xf3, 0xf5, 0xf8);
+pub const RGB_TEXT_BODY: (u8, u8, u8) = (0xd0, 0xd7, 0xe3);
+pub const RGB_TEXT_MUTED: (u8, u8, u8) = (0x8b, 0x95, 0xa7);
+pub const RGB_ACCENT: (u8, u8, u8) = (0x6e, 0x7b, 0xf2);
+pub const RGB_SUCCESS: (u8, u8, u8) = (0x22, 0xc5, 0x5e);
+pub const RGB_WARN: (u8, u8, u8) = (0xf5, 0x9e, 0x0b);
+pub const RGB_DANGER: (u8, u8, u8) = (0xef, 0x44, 0x44);
 
 // —— Shape / spacing (8px grid) ————————————————————————————————————————————
 
-pub const RADIUS_CONTROL: u8 = 6;
-pub const RADIUS_CARD: u8 = 8;
+pub const RADIUS_CONTROL: u8 = 7;
+pub const RADIUS_CARD: u8 = 10;
 pub const RADIUS_PANEL: u8 = 12;
 
 pub const SPACE_XS: f32 = 4.0;
@@ -230,17 +232,41 @@ pub fn panel_frame() -> egui::Frame {
         .corner_radius(CornerRadius::same(RADIUS_PANEL))
 }
 
+pub fn font_medium() -> FontFamily {
+    FontFamily::Name("InterMedium".into())
+}
+
+pub fn font_semibold() -> FontFamily {
+    FontFamily::Name("InterSemiBold".into())
+}
+
 pub fn title_text(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text)
+        .family(font_semibold())
         .size(TITLE_SIZE)
         .color(TEXT_PRIMARY)
-        .extra_letter_spacing(-0.2)
+        .extra_letter_spacing(-0.3)
 }
 
 pub fn section_text(text: impl Into<String>) -> egui::RichText {
     egui::RichText::new(text)
+        .family(font_semibold())
         .size(SECTION_SIZE)
         .color(TEXT_PRIMARY)
+}
+
+pub fn medium_text(text: impl Into<String>, size: f32, color: Color32) -> egui::RichText {
+    egui::RichText::new(text)
+        .family(font_medium())
+        .size(size)
+        .color(color)
+}
+
+pub fn semibold_text(text: impl Into<String>, size: f32, color: Color32) -> egui::RichText {
+    egui::RichText::new(text)
+        .family(font_semibold())
+        .size(size)
+        .color(color)
 }
 
 pub fn body_text(text: impl Into<String>) -> egui::RichText {
@@ -331,7 +357,7 @@ fn styled(base: &Style) -> Style {
     visuals.override_text_color = Some(TEXT_BODY);
     visuals.panel_fill = BG_PAGE;
     visuals.window_fill = BG_SURFACE;
-    visuals.extreme_bg_color = BG_PAGE;
+    visuals.extreme_bg_color = BG_INPUT;
     visuals.faint_bg_color = BG_PANEL;
     visuals.code_bg_color = BG_SURFACE;
     visuals.window_stroke = stroke_border();
@@ -415,17 +441,23 @@ fn install_fonts(ctx: &egui::Context) {
         .entry(FontFamily::Proportional)
         .or_default()
         .insert(0, "Inter".into());
-    // Medium/SemiBold are available by name for RichText::family if needed later.
+    // Medium/SemiBold with full fallback chain so symbols & CJK never break.
+    let prop_fallbacks: Vec<String> = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut medium_chain = vec!["InterMedium".into()];
+    medium_chain.extend(prop_fallbacks.iter().cloned());
     fonts
         .families
-        .entry(FontFamily::Name("InterMedium".into()))
-        .or_default()
-        .insert(0, "InterMedium".into());
+        .insert(FontFamily::Name("InterMedium".into()), medium_chain);
+
+    let mut semibold_chain = vec!["InterSemiBold".into()];
+    semibold_chain.extend(prop_fallbacks);
     fonts
         .families
-        .entry(FontFamily::Name("InterSemiBold".into()))
-        .or_default()
-        .insert(0, "InterSemiBold".into());
+        .insert(FontFamily::Name("InterSemiBold".into()), semibold_chain);
 
     fonts
         .families
@@ -435,22 +467,24 @@ fn install_fonts(ctx: &egui::Context) {
 
     // CJK glyphs are not in Inter or JetBrains Mono. Load one system face
     // (Noto Sans Mono CJK when the OFL package is installed) as a fallback
-    // for both families. See fonts.rs for sources and licenses.
+    // for all families. See fonts.rs for sources and licenses.
     if let Some(cjk) = super::fonts::load_cjk_face() {
         fonts.font_data.insert(
             "CjkFallback".into(),
             std::sync::Arc::new(FontData::from_owned(cjk)),
         );
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .push("CjkFallback".into());
-        fonts
-            .families
-            .entry(FontFamily::Monospace)
-            .or_default()
-            .push("CjkFallback".into());
+        for family in [
+            FontFamily::Proportional,
+            FontFamily::Name("InterMedium".into()),
+            FontFamily::Name("InterSemiBold".into()),
+            FontFamily::Monospace,
+        ] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .push("CjkFallback".into());
+        }
     }
 
     ctx.set_fonts(fonts);
@@ -471,14 +505,10 @@ pub fn secondary_button(label: &str) -> egui::Button<'static> {
 
 /// Primary filled button (36px).
 pub fn primary_button(label: &str) -> egui::Button<'static> {
-    egui::Button::new(
-        egui::RichText::new(label.to_owned())
-            .size(BODY_SIZE)
-            .color(TEXT_ON_ACCENT),
-    )
-    .fill(ACCENT_BG)
-    .corner_radius(CornerRadius::same(RADIUS_CONTROL))
-    .min_size(egui::vec2(0.0, BTN_PRIMARY_H))
+    egui::Button::new(medium_text(label.to_owned(), BODY_SIZE, TEXT_ON_ACCENT))
+        .fill(ACCENT_BG)
+        .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+        .min_size(egui::vec2(0.0, BTN_PRIMARY_H))
 }
 
 /// 28×28 icon/text toolbar control on the connection bar.
