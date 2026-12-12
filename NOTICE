@@ -1,8 +1,11 @@
 Agentlink
 Copyright (c) the Agentlink contributors
 
-This product is licensed under MIT OR Apache-2.0, matching the license
-declared in the workspace Cargo.toml. See LICENSE-MIT and LICENSE-APACHE.
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version (`GPL-3.0-or-later`), matching the license declared in
+the workspace Cargo.toml. See LICENSE for the full license text.
 
 This NOTICE does not invent a copyright holder beyond "the Agentlink
 contributors". Individual commits record authorship in version control.

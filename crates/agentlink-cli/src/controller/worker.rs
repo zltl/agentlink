@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use agentlink_core::client::{login_user, maintain_session_skew};
 use agentlink_core::{
     apply_relay_defaults, fetch_relay_ice_servers, parse_access, turn_servers_from_env, Client,
-    ClientSettings, DirEntry, Identity, NodeInfo, Op, PtyEvent, PtySession, RelayTrust,
-    PHASE2_INJECT_INPUT, PHASE2_SCREENSHOT, PHASE3_WEBRTC_SIGNAL,
+    ClientSettings, DirEntry, Identity, NodeInfo, Op, PtyChunkMeta, PtyEvent, PtyModeState,
+    PtySession, RelayTrust, PHASE2_INJECT_INPUT, PHASE2_SCREENSHOT, PHASE3_WEBRTC_SIGNAL,
 };
 use agentlink_view::{is_screenshot_fallback, IceFault, LiveOptions, Signal, Viewer};
 use base64::Engine;
@@ -31,9 +31,22 @@ use super::ordered_send::{
 };
 
 fn identity_fp_for(config_dir: &std::path::Path) -> Option<String> {
-    Identity::load(&config_dir.join("identity.json"))
+    static CACHE: OnceLock<Mutex<HashMap<std::path::PathBuf, Option<String>>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(cached) = guard.get(config_dir) {
+            return cached.clone();
+        }
+    }
+    let loaded = Identity::load(&config_dir.join("identity.json"))
         .ok()
-        .map(|id| diagnostics::identity_fingerprint(id.public_hex()))
+        .map(|id| diagnostics::identity_fingerprint(id.public_hex()));
+    if loaded.is_some() {
+        if let Ok(mut guard) = map.lock() {
+            guard.insert(config_dir.to_path_buf(), loaded.clone());
+        }
+    }
+    loaded
 }
 
 fn diag_client(
@@ -249,6 +262,14 @@ pub enum UiEvent {
     Pty {
         gen: u64,
         bytes: Vec<u8>,
+        pty_meta: Option<PtyChunkMeta>,
+    },
+    PtyMeta {
+        gen: u64,
+        mode_supported: bool,
+        mode: Option<PtyModeState>,
+        input_seq_ack: Option<u64>,
+        rtt_us: u64,
     },
     PtyExited {
         gen: u64,
@@ -343,6 +364,7 @@ pub enum Cmd {
     PtyWriteGen {
         gen: u64,
         data: Vec<u8>,
+        input_seq: Option<u64>,
     },
     PtyResize {
         rows: u16,
@@ -456,7 +478,7 @@ pub enum Cmd {
 }
 
 enum PtyCmd {
-    Write(Vec<u8>),
+    Write(Vec<u8>, Option<u64>),
     Resize(u16, u16),
     Probe,
     Close(Option<tokio::sync::oneshot::Sender<()>>),
@@ -781,6 +803,22 @@ impl Shared {
             .unwrap_or_default()
     }
 
+    /// Return the cursor metadata only if its revision differs from `seen_rev`,
+    /// avoiding per-frame RGBA bitmap clones while hovering the desktop canvas.
+    pub fn latest_cursor_if_changed_for(&self, session: u64, seen_rev: u64) -> Option<DeskCursor> {
+        let slot = self
+            .desktop_slots
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&session).cloned())?;
+        let guard = slot.cursor.lock().ok()?;
+        if guard.rev == seen_rev {
+            None
+        } else {
+            Some(guard.clone())
+        }
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn latest_cursor(&self) -> DeskCursor {
         self.latest_cursor_for(0)
@@ -1042,7 +1080,7 @@ type LiveHolder = Arc<Mutex<HashMap<u64, (Option<Live>, Option<tokio::task::Join
 
 enum PtyEntry {
     Opening {
-        pending_writes: Vec<Vec<u8>>,
+        pending_writes: Vec<(Vec<u8>, Option<u64>)>,
         pending_resize: Option<(u16, u16)>,
     },
     Live(UnboundedSender<PtyCmd>),
@@ -1167,6 +1205,7 @@ fn pty_write_for(
     shared: &Shared,
     gen: Option<u64>,
     data: Vec<u8>,
+    input_seq: Option<u64>,
 ) {
     let mut closed_gen = None;
     if let Ok(mut hub) = pty_hub.lock() {
@@ -1175,11 +1214,11 @@ fn pty_write_for(
             match entry {
                 PtyEntry::Opening { pending_writes, .. } => {
                     if pending_writes.len() < 256 {
-                        pending_writes.push(data);
+                        pending_writes.push((data, input_seq));
                     }
                 }
                 PtyEntry::Live(tx) => {
-                    if tx.send(PtyCmd::Write(data)).is_err() {
+                    if tx.send(PtyCmd::Write(data, input_seq)).is_err() {
                         hub.sessions.remove(&target_gen);
                         if hub.active_gen == target_gen {
                             hub.active_gen = 0;
@@ -1659,8 +1698,8 @@ pub fn run(mut rx: UnboundedReceiver<Cmd>, shared: Arc<Shared>, config_dir: std:
                                 if let Some((r, c)) = pending_resize {
                                     let _ = tx.send(PtyCmd::Resize(r, c));
                                 }
-                                for chunk in pending_writes {
-                                    let _ = tx.send(PtyCmd::Write(chunk));
+                                for (chunk, seq) in pending_writes {
+                                    let _ = tx.send(PtyCmd::Write(chunk, seq));
                                 }
                                 if let Ok(mut hub) = pty_hub.lock() {
                                     hub.sessions.insert(gen, PtyEntry::Live(tx));
@@ -1685,10 +1724,14 @@ pub fn run(mut rx: UnboundedReceiver<Cmd>, shared: Arc<Shared>, config_dir: std:
                     pty_close_gen(&pty_hub, Some(gen));
                 }
                 Cmd::PtyWrite { data } => {
-                    pty_write_for(&pty_hub, &shared, None, data);
+                    pty_write_for(&pty_hub, &shared, None, data, None);
                 }
-                Cmd::PtyWriteGen { gen, data } => {
-                    pty_write_for(&pty_hub, &shared, Some(gen), data);
+                Cmd::PtyWriteGen {
+                    gen,
+                    data,
+                    input_seq,
+                } => {
+                    pty_write_for(&pty_hub, &shared, Some(gen), data, input_seq);
                 }
                 Cmd::PtyResize { rows, cols } => {
                     pty_resize_for(&pty_hub, None, rows, cols);
@@ -2908,10 +2951,29 @@ fn start_live_with_options(
                 let mut last_recv = Instant::now();
                 let mut last_frame_at = Instant::now();
                 let mut last_decoded_at = Instant::now();
+                let mut cached_path = live_path_for_hud(&viewer);
+                let frame_budget_us = (1_000_000u64 / max_fps.max(15) as u64).max(16_000);
                 let mut soft: Option<String> = None;
                 let mut hard = false;
                 while !is_stale(&thread_shared, &thread_stop) {
-                    let Some(frame) = viewer.poll_frame(Duration::from_millis(50)) else {
+                    // Always pick up cursor shape/bitmap updates promptly, even on
+                    // completely static screens when no new H.264 frame arrives.
+                    if let Some(cursor) = viewer.take_cursor() {
+                        thread_shared.set_cursor_for(
+                            session,
+                            DeskCursor {
+                                shape: cursor.shape,
+                                visible: cursor.visible,
+                                hotspot_x: cursor.hotspot_x,
+                                hotspot_y: cursor.hotspot_y,
+                                bitmap_w: cursor.bitmap_w,
+                                bitmap_h: cursor.bitmap_h,
+                                bitmap_rgba: cursor.bitmap_rgba,
+                                rev: 0,
+                            },
+                        );
+                    }
+                    let Some(frame) = viewer.poll_frame(Duration::from_millis(25)) else {
                         if viewer.failed() {
                             if super::model::webrtc_loss_keeps_jpeg(saw_frame) {
                                 thread_h264.store(false, Ordering::Relaxed);
@@ -3016,31 +3078,31 @@ fn start_live_with_options(
                         }
                         continue;
                     }
-                    // Drop backlog when decode overruns a 60fps budget, keeping only IDR
-                    // (or waiting for next IDR if intermediate P-frames were skipped).
-                    if decode_us > 16_000 {
+                    // Only drain backlog when decode overran the stream's frame budget
+                    // AND multiple frames have actually piled up behind the decoder.
+                    // Never discard a single valid P-frame or force spurious IDR stalls.
+                    if decode_us > frame_budget_us && viewer.queued_frames() > 1 {
                         if let Some(newer) = viewer.drain_keep_latest() {
-                            if newer.keyframe || annex_b_has_idr(&newer.annex_b) {
-                                if let DecodeOutcome::Frame { rgba, .. } = final_outcome {
-                                    thread_shared.recycle_rgba(rgba);
-                                }
-                                let again_started = Instant::now();
-                                final_outcome = decoder
-                                    .decode_into(&newer.annex_b, thread_shared.take_rgba_buf());
-                                thread_shared
-                                    .perf
-                                    .note_decode_us(again_started.elapsed().as_micros() as u64);
-                                if matches!(final_outcome, DecodeOutcome::Error) {
-                                    awaiting_idr = true;
-                                    viewer.request_keyframe();
-                                    last_idr_req = Instant::now();
-                                    continue;
-                                }
-                            } else {
+                            if let DecodeOutcome::Frame { rgba, .. } = final_outcome {
+                                thread_shared.recycle_rgba(rgba);
+                            }
+                            let again_started = Instant::now();
+                            final_outcome = decoder
+                                .decode_into(&newer.annex_b, thread_shared.take_rgba_buf());
+                            thread_shared
+                                .perf
+                                .note_decode_us(again_started.elapsed().as_micros() as u64);
+                            if matches!(final_outcome, DecodeOutcome::Error) {
                                 awaiting_idr = true;
                                 viewer.request_keyframe();
                                 last_idr_req = Instant::now();
+                                continue;
                             }
+                        } else {
+                            // Multiple P-frames were dropped without an IDR; wait for the
+                            // requested keyframe cleanly instead of corrupting the DPB.
+                            awaiting_idr = true;
+                            last_idr_req = Instant::now();
                         }
                     }
                     if let DecodeOutcome::Frame {
@@ -3060,12 +3122,15 @@ fn start_live_with_options(
                         thread_h264.store(true, Ordering::Relaxed);
                         if first_h264 {
                             streak = 0;
+                            cached_path = live_path_for_hud(&viewer);
                             thread_shared.set_handshake_terminal_for(session, "webrtc: receiving video");
                         }
+                        // Consume each mouse-move timestamp once so static ages do not
+                        // poison the EMA across subsequent frames.
                         let move_ms = thread_shared
                             .perf
                             .last_move_unix_ms
-                            .load(Ordering::Relaxed);
+                            .swap(0, Ordering::Relaxed);
                         if move_ms > 0 {
                             let now_ms = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
@@ -3077,16 +3142,15 @@ fn start_live_with_options(
                             }
                         }
                         thread_shared.perf.frames.fetch_add(1, Ordering::Relaxed);
-                        let (path_label, path_note) = live_path_for_hud(&viewer);
                         thread_shared.set_picture_for(
                             session,
                             rgba,
                             width,
                             height,
                             "h264",
-                            &path_label,
+                            &cached_path.0,
                         );
-                        if let Some(cursor) = viewer.poll_cursor() {
+                        if let Some(cursor) = viewer.take_cursor() {
                             thread_shared.set_cursor_for(
                                 session,
                                 DeskCursor {
@@ -3104,8 +3168,11 @@ fn start_live_with_options(
                         window_frames += 1;
                         let elapsed = window_start.elapsed();
                         if elapsed >= Duration::from_millis(500) || first_h264 {
+                            cached_path = live_path_for_hud(&viewer);
                             let fps = if elapsed >= Duration::from_millis(500) {
-                                window_frames as f32 / elapsed.as_secs_f32().max(0.001)
+                                let measured = window_frames as f32 / elapsed.as_secs_f32().max(0.001);
+                                thread_shared.perf.note_fps(measured);
+                                measured
                             } else {
                                 0.0
                             };
@@ -3113,7 +3180,7 @@ fn start_live_with_options(
                             thread_shared.set_hud_for(
                                 session,
                                 LiveHud {
-                                    path: path_label,
+                                    path: cached_path.0.clone(),
                                     kind: "h264".into(),
                                     width: width as u32,
                                     height: height as u32,
@@ -3123,7 +3190,7 @@ fn start_live_with_options(
                                     encoder: encoder.clone(),
                                     hardware: info.hardware,
                                     frames_dropped: stats.frames_dropped,
-                                    path_note,
+                                    path_note: cached_path.1.clone(),
                                     handshake: "webrtc: receiving video".into(),
                                     cursor_presentation: info.cursor_presentation.clone(),
                                     src_width: info.src_width,
@@ -3196,6 +3263,7 @@ fn start_live_with_options(
     let shot_h264 = Arc::clone(&h264);
     let shots = tokio::spawn(async move {
         let mut tick = tokio::time::interval(shot_interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut still_times: Vec<Instant> = Vec::new();
         loop {
             tick.tick().await;
@@ -3567,6 +3635,64 @@ fn spawn_pty(
 ) -> UnboundedSender<PtyCmd> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     tokio::spawn(async move {
+        // Advertise initial authoritative PTY mode (Unix termios) and WS RTT immediately.
+        let init_supported = session.initial_mode_supported();
+        let init_mode = session.initial_mode();
+        let init_rtt = session.ws_rtt_us();
+        if init_supported || init_mode.is_some() || init_rtt > 0 {
+            shared.push(UiEvent::PtyMeta {
+                gen,
+                mode_supported: init_supported,
+                mode: init_mode,
+                input_seq_ack: None,
+                rtt_us: init_rtt,
+            });
+        }
+
+        // Decouple outbound PTY writes onto a dedicated ordered task so awaiting
+        // each `Op::PtyInput` ACK (1 RTT) never blocks `session.recv_with_meta()`.
+        let writer = session.writer();
+        let (write_tx, mut write_rx) =
+            tokio::sync::mpsc::unbounded_channel::<(Vec<u8>, Option<u64>)>();
+        let (write_err_tx, mut write_err_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let writer_shared = Arc::clone(&shared);
+        let writer_task = tokio::spawn(async move {
+            while let Some((mut bytes, mut max_seq)) = write_rx.recv().await {
+                while bytes.len() < PTY_WRITE_COALESCE_CAP {
+                    match write_rx.try_recv() {
+                        Ok((more, seq)) => {
+                            bytes.extend_from_slice(&more);
+                            if let Some(s) = seq {
+                                max_seq = Some(max_seq.map_or(s, |cur| cur.max(s)));
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                match writer.write_seq(&bytes, max_seq).await {
+                    Ok(ack) => {
+                        if ack.input_seq.is_some()
+                            || ack.mode_supported
+                            || ack.mode.is_some()
+                            || ack.rtt_us > 0
+                        {
+                            writer_shared.push(UiEvent::PtyMeta {
+                                gen,
+                                mode_supported: ack.mode_supported,
+                                mode: ack.mode,
+                                input_seq_ack: ack.input_seq,
+                                rtt_us: ack.rtt_us,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        let _ = write_err_tx.send(err.to_string());
+                        break;
+                    }
+                }
+            }
+        });
+
         let mut cur_size = (initial_size.0.max(1), initial_size.1.max(1));
         let mut last_sent_size = cur_size;
         let mut pending_resize_at: Option<tokio::time::Instant> = None;
@@ -3601,19 +3727,31 @@ fn spawn_pty(
                 tokio::select! {
                     biased;
                     cmd = rx.recv() => cmd,
-                    event = session.recv() => {
+                    Some(err_msg) = write_err_rx.recv() => {
+                        shared.push(UiEvent::PtyFailed {
+                            gen,
+                            message: err_msg,
+                        });
+                        shared.push(UiEvent::PtyDone { gen });
+                        break;
+                    }
+                    event = session.recv_with_meta() => {
                         match event {
-                            Ok(PtyEvent::Data(bytes)) => {
+                            Ok((PtyEvent::Data(bytes), pty_meta)) => {
                                 last_verified_at = Instant::now();
                                 echo_heal_at = None;
-                                shared.push(UiEvent::Pty { gen, bytes });
+                                shared.push(UiEvent::Pty {
+                                    gen,
+                                    bytes,
+                                    pty_meta,
+                                });
                             }
-                            Ok(PtyEvent::Exit(code)) => {
+                            Ok((PtyEvent::Exit(code), _)) => {
                                 shared.push(UiEvent::PtyExited { gen, code });
                                 shared.push(UiEvent::PtyDone { gen });
                                 break;
                             }
-                            Ok(PtyEvent::Error(message)) => {
+                            Ok((PtyEvent::Error(message), _)) => {
                                 shared.push(UiEvent::PtyFailed { gen, message });
                                 shared.push(UiEvent::PtyDone { gen });
                                 break;
@@ -3708,10 +3846,15 @@ fn spawn_pty(
             };
 
             match next_cmd {
-                Some(PtyCmd::Write(mut bytes)) => {
+                Some(PtyCmd::Write(mut bytes, mut max_seq)) => {
                     while bytes.len() < PTY_WRITE_COALESCE_CAP {
                         match rx.try_recv() {
-                            Ok(PtyCmd::Write(more)) => bytes.extend_from_slice(&more),
+                            Ok(PtyCmd::Write(more, seq)) => {
+                                bytes.extend_from_slice(&more);
+                                if let Some(s) = seq {
+                                    max_seq = Some(max_seq.map_or(s, |cur| cur.max(s)));
+                                }
+                            }
                             Ok(other) => {
                                 buffered_cmd = Some(other);
                                 break;
@@ -3719,19 +3862,14 @@ fn spawn_pty(
                             Err(_) => break,
                         }
                     }
-                    if let Err(err) = session.write(&bytes).await {
+                    if write_tx.send((bytes, max_seq)).is_err() {
                         shared.push(UiEvent::PtyFailed {
                             gen,
-                            message: err.to_string(),
+                            message: "Terminal write pipeline closed.".into(),
                         });
                         shared.push(UiEvent::PtyDone { gen });
                         break;
                     }
-                    // If the remote PTY is alive behind an un-upgraded relay whose
-                    // node-side `detach()` dropped the stream route while our socket
-                    // stayed open, `write()` succeeds (`ok: true`) while echoed
-                    // chunks vanish on the relay. Arm a short post-write check so
-                    // silent streams rebind and flush missed chunks automatically.
                     if echo_heal_at.is_none() {
                         echo_heal_at = Some(tokio::time::Instant::now() + PTY_SILENT_WRITE_HEAL_DELAY);
                     }
@@ -3784,6 +3922,8 @@ fn spawn_pty(
                     }
                 }
                 Some(PtyCmd::Close(ack)) => {
+                    drop(write_tx);
+                    writer_task.abort();
                     let _ = session.close().await;
                     if let Some(ack) = ack {
                         let _ = ack.send(());
@@ -3791,11 +3931,14 @@ fn spawn_pty(
                     break;
                 }
                 None => {
+                    drop(write_tx);
+                    writer_task.abort();
                     let _ = session.close().await;
                     break;
                 }
             }
         }
+        writer_task.abort();
     });
     tx
 }
@@ -3936,17 +4079,15 @@ async fn ensure_worker_client(
     force: bool,
 ) -> Result<Arc<Client>, String> {
     if let Some(current) = replace_worker_client_slot(client, force, Client::is_alive) {
-        diag_client(
-            config_dir,
-            if force {
-                "ensure_reuse_forced_alive"
-            } else {
-                "ensure_reuse_alive"
-            },
-            None,
-            Some(current.as_ref()),
-            Some(force),
-        );
+        if force {
+            diag_client(
+                config_dir,
+                "ensure_reuse_forced_alive",
+                None,
+                Some(current.as_ref()),
+                Some(true),
+            );
+        }
         return Ok(current);
     }
     diag_client(
@@ -5496,7 +5637,7 @@ mod worker_client_recovery_tests {
         while !(pty1_out.contains("PTY1_MARKER") && pty1_done) {
             for ev in shared.drain() {
                 match ev {
-                    UiEvent::Pty { gen: 1, bytes } => {
+                    UiEvent::Pty { gen: 1, bytes, .. } => {
                         pty1_out.push_str(&String::from_utf8_lossy(&bytes))
                     }
                     UiEvent::PtyDone { gen: 1 } => pty1_done = true,
@@ -5593,7 +5734,7 @@ mod worker_client_recovery_tests {
         while !pty2_out.contains("PTY2_RECOVERED") {
             for ev in shared.drain() {
                 match ev {
-                    UiEvent::Pty { gen: 2, bytes } => {
+                    UiEvent::Pty { gen: 2, bytes, .. } => {
                         pty2_out.push_str(&String::from_utf8_lossy(&bytes))
                     }
                     UiEvent::Failed(err) | UiEvent::PtyFailed { message: err, .. } => {
@@ -6055,7 +6196,7 @@ mod worker_client_recovery_tests {
         let boot_pid = loop {
             for ev in shared.drain() {
                 match ev {
-                    UiEvent::Pty { gen: 1, bytes } => out.push_str(&String::from_utf8_lossy(&bytes)),
+                    UiEvent::Pty { gen: 1, bytes, .. } => out.push_str(&String::from_utf8_lossy(&bytes)),
                     UiEvent::PtyFailed { gen: 1, message } => {
                         panic!("gen 1 failed at boot: {message}");
                     }
@@ -6107,7 +6248,7 @@ mod worker_client_recovery_tests {
             while !out.contains(&want) {
                 for ev in shared.drain() {
                     match ev {
-                        UiEvent::Pty { gen: 1, bytes } => {
+                        UiEvent::Pty { gen: 1, bytes, .. } => {
                             out.push_str(&String::from_utf8_lossy(&bytes))
                         }
                         UiEvent::PtyFailed { gen: 1, message } => {
@@ -6144,7 +6285,7 @@ mod worker_client_recovery_tests {
         while !out.contains(&want_detach) {
             for ev in shared.drain() {
                 match ev {
-                    UiEvent::Pty { gen: 1, bytes } => out.push_str(&String::from_utf8_lossy(&bytes)),
+                    UiEvent::Pty { gen: 1, bytes, .. } => out.push_str(&String::from_utf8_lossy(&bytes)),
                     UiEvent::PtyFailed { gen: 1, message } => {
                         panic!("PTY failed instead of healing cleared relay route: {message}");
                     }
@@ -6285,7 +6426,7 @@ mod worker_client_recovery_tests {
         while !out3.contains("FRESH_GEN3_OK:") || !out3.contains(":END") {
             for ev in shared.drain() {
                 match ev {
-                    UiEvent::Pty { gen: 3, bytes } => out3.push_str(&String::from_utf8_lossy(&bytes)),
+                    UiEvent::Pty { gen: 3, bytes, .. } => out3.push_str(&String::from_utf8_lossy(&bytes)),
                     UiEvent::PtyFailed { gen: 3, message } => {
                         panic!("reopened gen 3 failed: {message}");
                     }
@@ -6330,6 +6471,7 @@ mod pty_fairness_tests {
                     stream: "pty".into(),
                     data_b64: util::b64_encode(b"Y"),
                     seq,
+                    pty_meta: None,
                 };
                 if flood_tx.send(env).await.is_err() {
                     break;
@@ -6378,6 +6520,7 @@ mod pty_fairness_tests {
                     stream: "pty".into(),
                     data_b64: util::b64_encode(b"Y"),
                     seq,
+                    pty_meta: None,
                 };
                 if flood_tx.send(env).await.is_err() {
                     break;
@@ -6388,7 +6531,7 @@ mod pty_fairness_tests {
         tokio::time::sleep(Duration::from_millis(30)).await;
 
         cmd_tx
-            .send(PtyCmd::Write(vec![0x03]))
+            .send(PtyCmd::Write(vec![0x03], None))
             .expect("pty cmd channel open");
         let written = tokio::time::timeout(Duration::from_millis(750), writes.recv()).await;
         flood.abort();

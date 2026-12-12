@@ -126,25 +126,47 @@ pub const ACCENT_BG: Color32 = Color32::from_rgb(0x5b, 0x67, 0xe6);
 pub const SUCCESS: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
 pub const WARN: Color32 = Color32::from_rgb(0xf5, 0x9e, 0x0b);
 pub const DANGER: Color32 = Color32::from_rgb(0xef, 0x44, 0x44);
+/// Windows / VS Code–style close caption button hover & active fills.
+pub const WIN_CLOSE_HOVER: Color32 = Color32::from_rgb(0xc4, 0x2b, 0x1c);
+pub const WIN_CLOSE_ACTIVE: Color32 = Color32::from_rgb(0xa8, 0x24, 0x17);
 
-/// Crisp elevated border (`rgba(255,255,255,0.14)`).
-pub const BORDER: Color32 = Color32::from_rgba_premultiplied(36, 39, 46, 36);
-/// Subtle hairline divider (`rgba(255,255,255,0.08)`).
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgba_premultiplied(21, 23, 28, 21);
+/// Crisp elevated border (`rgba(232,238,249,0.14)`, valid premultiplied alpha).
+pub const BORDER: Color32 = Color32::from_rgba_premultiplied(33, 34, 35, 36);
+/// Subtle hairline divider (`rgba(232,238,249,0.08)`, valid premultiplied alpha).
+pub const BORDER_SUBTLE: Color32 = Color32::from_rgba_premultiplied(19, 20, 21, 21);
 
-/// Dark scrim over the remote canvas.
-pub const OVERLAY: Color32 = Color32::from_rgba_premultiplied(5, 6, 9, 178);
-pub const OVERLAY_STRONG: Color32 = Color32::from_rgba_premultiplied(9, 11, 15, 228);
+/// Dark scrim over the remote canvas / modals.
+pub const OVERLAY: Color32 = Color32::from_rgba_premultiplied(6, 8, 11, 184);
+pub const OVERLAY_STRONG: Color32 = Color32::from_rgba_premultiplied(10, 13, 18, 230);
+pub const MODAL_SCRIM: Color32 = Color32::from_black_alpha(145);
 pub const TEXT_ON_ACCENT: Color32 = Color32::from_rgb(0xff, 0xff, 0xff);
 pub const WATERMARK: Color32 = Color32::from_rgba_premultiplied(114, 117, 123, 140);
 pub const WATERMARK_STRONG: Color32 = Color32::from_rgba_premultiplied(180, 185, 194, 220);
 pub const SHADOW: Color32 = Color32::from_black_alpha(140);
 
-/// Semantic soft fills for badges, icon plates, and inline notices.
-pub const DANGER_SOFT: Color32 = Color32::from_rgba_premultiplied(46, 14, 16, 48);
-pub const SUCCESS_SOFT: Color32 = Color32::from_rgba_premultiplied(8, 36, 18, 44);
-pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(22, 26, 58, 48);
-pub const ACCENT_BORDER: Color32 = Color32::from_rgba_premultiplied(52, 60, 128, 96);
+/// Semantic soft fills for badges, icon plates, and inline notices (valid premultiplied alpha).
+pub const DANGER_SOFT: Color32 = Color32::from_rgba_premultiplied(38, 11, 11, 41);
+pub const DANGER_BORDER: Color32 = Color32::from_rgba_premultiplied(96, 27, 27, 102);
+pub const SUCCESS_SOFT: Color32 = Color32::from_rgba_premultiplied(5, 29, 14, 38);
+pub const WARN_SOFT: Color32 = Color32::from_rgba_premultiplied(39, 25, 2, 41);
+pub const ACCENT_SOFT: Color32 = Color32::from_rgba_premultiplied(20, 22, 44, 46);
+pub const ACCENT_BORDER: Color32 = Color32::from_rgba_premultiplied(46, 52, 101, 107);
+
+// —— Terminal palette tokens (unified with BG_TERMINAL) ————————————————————
+
+pub const TERM_FG: Color32 = Color32::from_rgb(0xe6, 0xea, 0xf2);
+pub const TERM_DIM_FG: Color32 = Color32::from_rgb(0x8e, 0x97, 0xa8);
+pub const TERM_SELECTION_BG: Color32 = Color32::from_rgb(0x2b, 0x50, 0x8f);
+pub const TERM_CURSOR: Color32 = Color32::from_rgb(0xe6, 0xea, 0xf2);
+pub const TERM_CURSOR_SPEC: Color32 = Color32::from_rgba_premultiplied(130, 142, 232, 185);
+pub const TERM_ECHO_FG: Color32 = Color32::from_rgb(0x9a, 0xa5, 0xbd);
+pub const TERM_ECHO_UNDERLINE: Color32 = Color32::from_rgb(0x6e, 0x7b, 0xf2);
+pub const TERM_IME_BG: Color32 = Color32::from_rgb(0x1b, 0x20, 0x33);
+pub const TERM_IME_FG: Color32 = Color32::from_rgb(0xed, 0xf0, 0xff);
+pub const TERM_IME_UNDERLINE: Color32 = Color32::from_rgb(0x81, 0x8c, 0xf8);
+pub const TERM_SCROLL_TRACK: Color32 = Color32::from_rgba_premultiplied(20, 22, 26, 28);
+pub const TERM_SCROLL_THUMB: Color32 = Color32::from_rgba_premultiplied(72, 78, 92, 115);
+pub const TERM_SCROLL_THUMB_ACTIVE: Color32 = Color32::from_rgba_premultiplied(150, 160, 180, 195);
 
 // RGB tuples for egui-free chrome math / ConnDot.
 pub const RGB_BG_PAGE: (u8, u8, u8) = (0x09, 0x0b, 0x0f);
@@ -183,6 +205,9 @@ pub const TAB_HEIGHT: f32 = 32.0;
 pub const TAB_MIN_WIDTH: f32 = 104.0;
 pub const TAB_MAX_WIDTH: f32 = 188.0;
 pub const TAB_PINNED_WIDTH: f32 = 96.0;
+pub const WIN_CTRL_WIDTH: f32 = 44.0;
+pub const WIN_RESIZE_BORDER: f32 = 5.0;
+pub const WIN_RESIZE_CORNER: f32 = 10.0;
 
 // —— Type ————————————————————————————————————————————————————————————————
 
@@ -325,15 +350,34 @@ pub fn focus_stroke() -> Stroke {
 
 fn styled(base: &Style) -> Style {
     let mut style = base.clone();
+    // Universal text selection & right-click copy is handled by `text_select::GlobalTextSelect`.
+    style.interaction.selectable_labels = false;
+    style.animation_time = 0.14;
     style.spacing.interact_size = egui::vec2(BTN_PAD_X * 2.0, BTN_TOOLBAR_H);
     style.spacing.button_padding = egui::vec2(BTN_PAD_X, SPACE_XS);
     style.spacing.item_spacing = egui::vec2(SPACE_SM, SPACE_SM);
     style.spacing.window_margin = egui::Margin::same(SPACE_LG as i8);
     style.spacing.menu_margin = egui::Margin::same(SPACE_XS as i8);
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 6.0,
+        handle_min_length: 22.0,
+        bar_inner_margin: 3.0,
+        bar_outer_margin: 2.0,
+        floating_width: 3.0,
+        floating_allocated_width: 0.0,
+        foreground_color: false,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.22,
+        interact_background_opacity: 0.35,
+        dormant_handle_opacity: 0.28,
+        active_handle_opacity: 0.65,
+        interact_handle_opacity: 0.9,
+    };
 
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(TITLE_SIZE, FontFamily::Proportional),
+        FontId::new(TITLE_SIZE, font_semibold()),
     );
     style.text_styles.insert(
         TextStyle::Body,
@@ -465,25 +509,50 @@ fn install_fonts(ctx: &egui::Context) {
         .or_default()
         .insert(0, "JetBrainsMono".into());
 
-    // CJK glyphs are not in Inter or JetBrains Mono. Load one system face
-    // (Noto Sans Mono CJK when the OFL package is installed) as a fallback
-    // for all families. See fonts.rs for sources and licenses.
-    if let Some(cjk) = super::fonts::load_cjk_face() {
+    // CJK glyphs are not in Inter or JetBrains Mono. Load a monospace CJK
+    // face for the terminal and (when available) a crisp sans-serif CJK face
+    // for proportional UI labels (e.g. Microsoft YaHei vs SimSun on Windows).
+    let mono_cjk = super::fonts::load_cjk_face();
+    let ui_cjk = super::fonts::load_cjk_ui_face();
+    if let Some(cjk) = mono_cjk {
         fonts.font_data.insert(
             "CjkFallback".into(),
             std::sync::Arc::new(FontData::from_owned(cjk)),
+        );
+        fonts
+            .families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .push("CjkFallback".into());
+        if ui_cjk.is_none() {
+            for family in [
+                FontFamily::Proportional,
+                FontFamily::Name("InterMedium".into()),
+                FontFamily::Name("InterSemiBold".into()),
+            ] {
+                fonts
+                    .families
+                    .entry(family)
+                    .or_default()
+                    .push("CjkFallback".into());
+            }
+        }
+    }
+    if let Some(cjk_ui) = ui_cjk {
+        fonts.font_data.insert(
+            "CjkUiFallback".into(),
+            std::sync::Arc::new(FontData::from_owned(cjk_ui)),
         );
         for family in [
             FontFamily::Proportional,
             FontFamily::Name("InterMedium".into()),
             FontFamily::Name("InterSemiBold".into()),
-            FontFamily::Monospace,
         ] {
             fonts
                 .families
                 .entry(family)
                 .or_default()
-                .push("CjkFallback".into());
+                .push("CjkUiFallback".into());
         }
     }
 
@@ -511,7 +580,102 @@ pub fn primary_button(label: &str) -> egui::Button<'static> {
         .min_size(egui::vec2(0.0, BTN_PRIMARY_H))
 }
 
-/// 28×28 icon/text toolbar control on the connection bar.
+/// Interactive primary button with proper hover/press fill transitions.
+pub fn add_primary_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    min_size: egui::Vec2,
+    enabled: bool,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = ACCENT_BG;
+        w.inactive.bg_fill = ACCENT_BG;
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+        w.hovered.weak_bg_fill = ACCENT_HOVER;
+        w.hovered.bg_fill = ACCENT_HOVER;
+        w.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_HOVER);
+        w.active.weak_bg_fill = ACCENT;
+        w.active.bg_fill = ACCENT;
+        w.active.bg_stroke = Stroke::new(2.0_f32, TEXT_ON_ACCENT);
+        let btn = egui::Button::new(medium_text(label.to_owned(), BODY_SIZE, TEXT_ON_ACCENT))
+            .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+            .min_size(min_size);
+        let resp = ui.add_enabled(enabled, btn);
+        if enabled && resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp
+    })
+    .inner
+}
+
+/// Destructive filled button (e.g., permanent delete / discard confirmation).
+pub fn add_danger_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = DANGER;
+        w.inactive.bg_fill = DANGER;
+        w.inactive.bg_stroke = Stroke::new(1.0_f32, DANGER);
+        let hover = Color32::from_rgb(0xf8, 0x5c, 0x5c);
+        w.hovered.weak_bg_fill = hover;
+        w.hovered.bg_fill = hover;
+        w.hovered.bg_stroke = Stroke::new(1.0_f32, hover);
+        w.active.weak_bg_fill = DANGER;
+        w.active.bg_fill = DANGER;
+        let btn = egui::Button::new(medium_text(label.to_owned(), SECONDARY_SIZE, TEXT_ON_ACCENT))
+            .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+            .min_size(egui::vec2(0.0, BTN_TOOLBAR_H));
+        let resp = ui.add(btn);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp
+    })
+    .inner
+}
+
+/// Compact 28px toolbar button that preserves native hover/active highlights.
+pub fn add_toolbar_button(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    active: bool,
+    enabled: bool,
+) -> egui::Response {
+    ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.weak_bg_fill = if active { ACCENT_SOFT } else { Color32::TRANSPARENT };
+        w.inactive.bg_fill = if active { ACCENT_SOFT } else { Color32::TRANSPARENT };
+        w.inactive.bg_stroke = if active {
+            Stroke::new(1.0_f32, ACCENT_BORDER)
+        } else {
+            Stroke::NONE
+        };
+        w.hovered.weak_bg_fill = BG_HOVER;
+        w.hovered.bg_fill = BG_HOVER;
+        w.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER);
+        w.active.weak_bg_fill = BG_HOVER;
+        w.active.bg_fill = BG_HOVER;
+        let color = if !enabled {
+            TEXT_FAINT
+        } else if active {
+            ACCENT_HOVER
+        } else {
+            TEXT_BODY
+        };
+        let btn = egui::Button::new(medium_text(label.into(), BAR_SIZE, color))
+            .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+            .min_size(egui::vec2(ICON_BTN, BTN_TOOLBAR_H));
+        let resp = ui.add_enabled(enabled, btn);
+        if enabled && resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        resp
+    })
+    .inner
+}
+
+/// 28×28 icon/text toolbar control on the connection bar (kept for tests/callers).
 pub fn icon_button(label: impl Into<String>, active: bool) -> egui::Button<'static> {
     let color = if active { ACCENT } else { TEXT_BODY };
     egui::Button::new(

@@ -196,8 +196,10 @@ def render() -> tuple[str, int, int, list[str]]:
     lines.append("")
     lines.append("## First-party workspace crates")
     lines.append("")
-    lines.append("Licensed as declared in the workspace (`MIT OR Apache-2.0`).")
-    lines.append("See `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE`.")
+    ws_licenses = sorted({row["license"] for row in first_party if row["license"]})
+    ws_license = ws_licenses[0] if len(ws_licenses) == 1 else "GPL-3.0-or-later"
+    lines.append(f"Licensed as declared in the workspace (`{ws_license}`).")
+    lines.append("See `LICENSE` and `NOTICE`.")
     lines.append("")
     for row in first_party:
         declared = row["license"] or "(workspace license; crate metadata license field empty)"
@@ -359,7 +361,8 @@ def main() -> int:
         )
         return 0
 
-    OUT.write_text(rendered, encoding="utf-8")
+    with OUT.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(rendered)
     print(
         f"wrote {OUT} ({count_tp} third-party crates, {count_undeclared} undeclared)",
         file=sys.stderr,

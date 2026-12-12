@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,8 @@ use crate::config::ClientSettings;
 use crate::error::{Error, Result};
 use crate::permissions::NodePolicy;
 use crate::protocol::{
-    resolve_node, DeviceInfo, DirEntry, Envelope, FileStat, NodeInfo, Op, Role, PROTOCOL_VERSION,
+    resolve_node, DeviceInfo, DirEntry, Envelope, FileStat, NodeInfo, Op, PtyChunkMeta,
+    PtyModeState, Role, PROTOCOL_VERSION,
 };
 use crate::tls::{self, client_config_for};
 use crate::util::{self, FILE_CHUNK, READ_WINDOW};
@@ -129,6 +130,10 @@ pub(crate) struct ClientInner {
     offline_since: Mutex<HashMap<String, Instant>>,
     /// Test hook: PTY writes skip E2E and land here. Production stays None.
     write_hook: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+    /// Monotonic send timestamp of the last WS `Envelope::Ping` for RTT estimation.
+    last_ping_sent: Mutex<Option<Instant>>,
+    /// Smoothed WebSocket relay RTT in microseconds (0 until first Pong).
+    ws_rtt_us: AtomicU64,
 }
 
 impl ClientInner {
@@ -248,6 +253,15 @@ pub enum PtyEvent {
     Error(String),
 }
 
+/// ACK metadata returned by a sequenced `Op::PtyInput` RPC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PtyInputAck {
+    pub input_seq: Option<u64>,
+    pub mode_supported: bool,
+    pub mode: Option<PtyModeState>,
+    pub rtt_us: u64,
+}
+
 /// One live PTY. Dropping it asks the node to close the session.
 pub struct PtySession {
     pub session_id: String,
@@ -257,6 +271,8 @@ pub struct PtySession {
     rx: crate::pending::PendingReceiver,
     finished: Option<std::result::Result<i32, String>>,
     close_sent: bool,
+    initial_mode_supported: bool,
+    initial_mode: Option<PtyModeState>,
     _guard: PendingGuard,
 }
 
@@ -296,6 +312,18 @@ impl Drop for PtySession {
 impl PtySession {
     pub fn is_client_alive(&self) -> bool {
         self.inner.alive.load(Ordering::SeqCst)
+    }
+
+    pub fn initial_mode_supported(&self) -> bool {
+        self.initial_mode_supported
+    }
+
+    pub fn initial_mode(&self) -> Option<PtyModeState> {
+        self.initial_mode
+    }
+
+    pub fn ws_rtt_us(&self) -> u64 {
+        self.inner.ws_rtt_us.load(Ordering::Relaxed)
     }
 
     pub fn socket_generation(&self) -> u64 {
@@ -402,6 +430,12 @@ impl PtySession {
     }
 
     pub async fn recv(&mut self) -> Result<PtyEvent> {
+        self.recv_with_meta().await.map(|(ev, _)| ev)
+    }
+
+    /// Receive the next PTY event along with any piggybacked mode / input-seq
+    /// ACK metadata attached to an `Envelope::Chunk`.
+    pub async fn recv_with_meta(&mut self) -> Result<(PtyEvent, Option<PtyChunkMeta>)> {
         loop {
             let env = self
                 .rx
@@ -409,8 +443,12 @@ impl PtySession {
                 .await
                 .ok_or_else(|| Error::Message("connection closed".into()))?;
             match env {
-                Envelope::Chunk { data_b64, .. } => {
-                    return Ok(PtyEvent::Data(util::b64_decode(&data_b64)?));
+                Envelope::Chunk {
+                    data_b64,
+                    pty_meta,
+                    ..
+                } => {
+                    return Ok((PtyEvent::Data(util::b64_decode(&data_b64)?), pty_meta));
                 }
                 Envelope::End {
                     exit_code, error, ..
@@ -419,11 +457,11 @@ impl PtySession {
                     self.inner.forget_pty_stream(&self._guard.id);
                     if let Some(err) = error {
                         self.finished = Some(Err(err.clone()));
-                        return Ok(PtyEvent::Error(err));
+                        return Ok((PtyEvent::Error(err), None));
                     }
                     let code = exit_code.unwrap_or(0);
                     self.finished = Some(Ok(code));
-                    return Ok(PtyEvent::Exit(code));
+                    return Ok((PtyEvent::Exit(code), None));
                 }
                 Envelope::Result {
                     ok: false, error, ..
@@ -432,7 +470,7 @@ impl PtySession {
                     self.inner.forget_pty_stream(&self._guard.id);
                     let err = error.unwrap_or_else(|| "pty failed".into());
                     self.finished = Some(Err(err.clone()));
-                    return Ok(PtyEvent::Error(err));
+                    return Ok((PtyEvent::Error(err), None));
                 }
                 _ => continue,
             }
@@ -440,11 +478,11 @@ impl PtySession {
     }
 
     pub async fn write(&self, data: &[u8]) -> Result<()> {
-        self.send_op(Op::PtyInput {
-            session_id: self.session_id.clone(),
-            data_b64: util::b64_encode(data),
-        })
-        .await
+        self.writer().write(data).await
+    }
+
+    pub async fn write_seq(&self, data: &[u8], input_seq: Option<u64>) -> Result<PtyInputAck> {
+        self.writer().write_seq(data, input_seq).await
     }
 
     pub async fn resize(&self, rows: u16, cols: u16) -> Result<()> {
@@ -621,7 +659,7 @@ impl PtySession {
     }
 
     async fn send_op(&self, op: Op) -> Result<()> {
-        self.writer().send_op(op).await
+        self.writer().send_op(op).await.map(|_| ())
     }
 
     /// Write/resize handle that does not borrow the receive half, so a PTY
@@ -681,6 +719,8 @@ impl PtySession {
             transport: crate::transport_status::TransportObserver::new(),
             offline_since: Mutex::new(HashMap::new()),
             write_hook: Mutex::new(Some(hook_tx)),
+            last_ping_sent: Mutex::new(None),
+            ws_rtt_us: AtomicU64::new(0),
         });
         let session_id = "pty-test".to_string();
         let (wait_tx, rx) = pending::channel();
@@ -697,6 +737,8 @@ impl PtySession {
             rx,
             finished: None,
             close_sent: false,
+            initial_mode_supported: false,
+            initial_mode: None,
             _guard: PendingGuard {
                 map: pending,
                 routes,
@@ -722,11 +764,31 @@ pub struct PtyWriter {
 
 impl PtyWriter {
     pub async fn write(&self, data: &[u8]) -> Result<()> {
-        self.send_op(Op::PtyInput {
-            session_id: self.session_id.clone(),
-            data_b64: util::b64_encode(data),
+        self.write_seq(data, None).await.map(|_| ())
+    }
+
+    pub async fn write_seq(&self, data: &[u8], input_seq: Option<u64>) -> Result<PtyInputAck> {
+        let started = Instant::now();
+        let body = self
+            .send_op(Op::PtyInput {
+                session_id: self.session_id.clone(),
+                data_b64: util::b64_encode(data),
+                input_seq,
+            })
+            .await?;
+        let rtt_us = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
+        let (mode_supported, mode) = parse_pty_mode_body(body.as_ref());
+        let ack_seq = body
+            .as_ref()
+            .and_then(|v| v.get("input_seq"))
+            .and_then(|v| v.as_u64())
+            .or(input_seq);
+        Ok(PtyInputAck {
+            input_seq: ack_seq,
+            mode_supported,
+            mode,
+            rtt_us,
         })
-        .await
     }
 
     pub async fn resize(&self, rows: u16, cols: u16) -> Result<()> {
@@ -736,9 +798,18 @@ impl PtyWriter {
             cols,
         })
         .await
+        .map(|_| ())
     }
 
-    async fn send_op(&self, op: Op) -> Result<()> {
+    pub async fn close_session(&self) -> Result<()> {
+        self.send_op(Op::PtyClose {
+            session_id: self.session_id.clone(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    async fn send_op(&self, op: Op) -> Result<Option<Value>> {
         let hooked = self
             .inner
             .write_hook
@@ -752,9 +823,9 @@ impl PtyWriter {
                     hook.send(bytes)
                         .await
                         .map_err(|_| Error::Message("connection closed".into()))?;
-                    return Ok(());
+                    return Ok(None);
                 }
-                Op::PtyResize { .. } | Op::PtyClose { .. } => return Ok(()),
+                Op::PtyResize { .. } | Op::PtyClose { .. } => return Ok(None),
                 _ => {}
             }
         }
@@ -825,7 +896,7 @@ impl PtyWriter {
                 }
             };
             match reply {
-                Envelope::Result { ok: true, .. } => return Ok(()),
+                Envelope::Result { ok: true, body, .. } => return Ok(body),
                 Envelope::Result {
                     ok: false, error, ..
                 } => {
@@ -869,6 +940,25 @@ impl PtyWriter {
             }
         }
         Err(Error::Message("pty operation retry exhausted".into()))
+    }
+}
+
+fn parse_pty_mode_body(body: Option<&Value>) -> (bool, Option<PtyModeState>) {
+    let Some(body) = body else {
+        return (false, None);
+    };
+    let supported = body
+        .get("mode_supported")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !supported {
+        return (false, None);
+    }
+    let echo = body.get("echo").and_then(|v| v.as_bool());
+    let icanon = body.get("icanon").and_then(|v| v.as_bool());
+    match (echo, icanon) {
+        (Some(echo), Some(icanon)) => (true, Some(PtyModeState { echo, icanon })),
+        _ => (true, None),
     }
 }
 
@@ -980,6 +1070,8 @@ impl Client {
             transport: crate::transport_status::TransportObserver::new(),
             offline_since: Mutex::new(HashMap::new()),
             write_hook: Mutex::new(None),
+            last_ping_sent: Mutex::new(None),
+            ws_rtt_us: AtomicU64::new(0),
         });
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         let supervised = inner.clone();
@@ -1027,6 +1119,11 @@ impl Client {
 
     pub fn is_alive(&self) -> bool {
         self.inner.alive.load(Ordering::SeqCst) && !self.inner.shutdown.is_cancelled()
+    }
+
+    /// Smoothed WebSocket relay ping RTT in microseconds (0 until first Pong).
+    pub fn ws_rtt_us(&self) -> u64 {
+        self.inner.ws_rtt_us.load(Ordering::Relaxed)
     }
 
     /// First recorded transport end cause for this Client (sticky).
@@ -1750,6 +1847,7 @@ impl Client {
         match first {
             Envelope::Result { ok: true, body, .. } => {
                 let session_id = Self::pty_open_session_id(body.as_ref())?;
+                let (initial_mode_supported, initial_mode) = parse_pty_mode_body(body.as_ref());
                 if let Ok(mut map) = self.inner.pty_streams.lock() {
                     map.insert(
                         request_id,
@@ -1768,6 +1866,8 @@ impl Client {
                     rx,
                     finished: None,
                     close_sent: false,
+                    initial_mode_supported,
+                    initial_mode,
                     _guard: guard,
                 })
             }
@@ -3039,6 +3139,7 @@ mod tests {
             stream: "pty".into(),
             data_b64: crate::util::b64_encode(data),
             seq: 0,
+            pty_meta: None,
         }
     }
 
@@ -3440,6 +3541,9 @@ async fn supervise(
                                         }
                                     }
                                     let Ok(out) = ws::encode(&Envelope::Ping) else { break };
+                                    if let Ok(mut slot) = beat_inner.last_ping_sent.lock() {
+                                        *slot = Some(Instant::now());
+                                    }
                                     if beat_tx.send(out).await.is_err() {
                                         break;
                                     }
@@ -3655,7 +3759,24 @@ async fn run_socket(
                             tracing::info!("relay is going away; reconnecting");
                             return SocketEnd::GoingAway;
                         }
-                        Ok(Incoming::Env(Envelope::Session { .. } | Envelope::Pong | Envelope::Ping)) => {}
+                        Ok(Incoming::Env(Envelope::Pong)) => {
+                            if let Some(sent) = inner
+                                .last_ping_sent
+                                .lock()
+                                .ok()
+                                .and_then(|mut slot| slot.take())
+                            {
+                                let us = sent.elapsed().as_micros().min(u64::MAX as u128) as u64;
+                                let prev = inner.ws_rtt_us.load(Ordering::Relaxed);
+                                let next = if prev == 0 {
+                                    us
+                                } else {
+                                    prev - (prev >> 2) + (us >> 2)
+                                };
+                                inner.ws_rtt_us.store(next, Ordering::Relaxed);
+                            }
+                        }
+                        Ok(Incoming::Env(Envelope::Session { .. } | Envelope::Ping)) => {}
                         Ok(Incoming::Env(env)) => {
                             for env in take_ready(inner, env) {
                                 dispatch(&inner.pending, &inner.binary, env, &inner.shutdown).await;
@@ -4714,6 +4835,8 @@ mod session_maintain_tests {
             transport: crate::transport_status::TransportObserver::new(),
             offline_since: Mutex::new(HashMap::new()),
             write_hook: Mutex::new(None),
+            last_ping_sent: Mutex::new(None),
+            ws_rtt_us: AtomicU64::new(0),
         });
         let req = "pty-open-1";
         inner.inflight.lock().unwrap().insert(
@@ -4775,6 +4898,8 @@ mod session_maintain_tests {
             transport: crate::transport_status::TransportObserver::new(),
             offline_since: Mutex::new(HashMap::new()),
             write_hook: Mutex::new(None),
+            last_ping_sent: Mutex::new(None),
+            ws_rtt_us: AtomicU64::new(0),
         });
 
         let req = "r-open-2".to_string();
@@ -4807,6 +4932,7 @@ mod session_maintain_tests {
                         stream: "pty".into(),
                         data_b64: "b2s=".into(),
                         seq,
+                        pty_meta: None,
                     }
                 )
                 .len(),
@@ -4899,6 +5025,8 @@ mod session_maintain_tests {
             transport: crate::transport_status::TransportObserver::new(),
             offline_since: Mutex::new(HashMap::new()),
             write_hook: Mutex::new(None),
+            last_ping_sent: Mutex::new(None),
+            ws_rtt_us: AtomicU64::new(0),
         });
         (inner, rx)
     }
@@ -4931,6 +5059,7 @@ mod session_maintain_tests {
             stream: "stdout".into(),
             data_b64: crate::util::b64_encode(b"injected"),
             seq: 1,
+            pty_meta: None,
         };
         assert!(matches!(
             unwrap_client(&inner.e2e, &inner.routes, spoof_chunk),
@@ -5029,6 +5158,7 @@ mod session_maintain_tests {
             op: Op::PtyInput {
                 session_id: "sid-1".into(),
                 data_b64: crate::util::b64_encode(b"super-secret-password\n"),
+                input_seq: None,
             },
             grant: None,
             authz: None,
@@ -5081,6 +5211,7 @@ mod session_maintain_tests {
                     stream: "stdout".into(),
                     data_b64: String::new(),
                     seq,
+                    pty_meta: None,
                 });
             }
         }

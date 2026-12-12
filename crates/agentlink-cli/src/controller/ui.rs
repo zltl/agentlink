@@ -32,11 +32,13 @@ use super::viewport::{
     content_rect_excluding_pad, content_uv_excluding_pad, hit_content, native_zoom_for_dpi,
     viewport_rect,
 };
+use super::window_chrome;
 use super::worker::{Cmd, LiveHud, MonitorEntry, Shared, UiEvent};
 
 /// Rect recorded from a real egui `Response` / layout pass (`[x, y, w, h]`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct DebugLayout {
+    pub enabled: bool,
     pub tab_bar_rect: [f32; 4],
     pub tab_items: Vec<(String, [f32; 4])>,
     pub toolbar_visible: bool,
@@ -58,6 +60,26 @@ pub struct DebugLayout {
     pub texts: Vec<String>,
 }
 
+impl Default for DebugLayout {
+    fn default() -> Self {
+        Self {
+            enabled: cfg!(test),
+            tab_bar_rect: [0.0; 4],
+            tab_items: Vec::new(),
+            toolbar_visible: false,
+            toolbar_rect: [0.0; 4],
+            toolbar_items: Vec::new(),
+            pane_rect: [0.0; 4],
+            content_rect: [0.0; 4],
+            rail_rect: [0.0; 4],
+            main_rect: [0.0; 4],
+            page_rect: [0.0; 4],
+            visible_clip: [0.0; 4],
+            texts: Vec::new(),
+        }
+    }
+}
+
 impl DebugLayout {
     fn clear(&mut self) {
         self.tab_bar_rect = [0.0; 4];
@@ -75,10 +97,16 @@ impl DebugLayout {
     }
 
     fn note_tab_item(&mut self, id: &str, rect: egui::Rect) {
+        if !self.enabled {
+            return;
+        }
         self.tab_items.push((id.to_string(), rect_xywh(rect)));
     }
 
     fn note_tab_visible(&mut self, id: &str, rect: egui::Rect, clip: egui::Rect) {
+        if !self.enabled {
+            return;
+        }
         let vis = visible_rect(rect, clip);
         if vis.width() > 0.5 && vis.height() > 0.5 {
             self.note_tab_item(id, vis);
@@ -86,16 +114,25 @@ impl DebugLayout {
     }
 
     fn note_item(&mut self, id: &str, rect: egui::Rect) {
+        if !self.enabled {
+            return;
+        }
         self.toolbar_items.push((id.to_string(), rect_xywh(rect)));
     }
 
     /// Record the clip-visible bounds of a widget (`rect ∩ clip`).
     fn note_visible(&mut self, id: &str, rect: egui::Rect, clip: egui::Rect) {
+        if !self.enabled {
+            return;
+        }
         self.note_item(id, visible_rect(rect, clip));
     }
 
     /// Raw widget rect plus clip-visible rect for label/button regressions.
     fn note_button_raw_vis(&mut self, id: &str, rect: egui::Rect, clip: egui::Rect) {
+        if !self.enabled {
+            return;
+        }
         self.note_item(&format!("{id}:raw"), rect);
         self.note_item(&format!("{id}:vis"), visible_rect(rect, clip));
     }
@@ -296,6 +333,8 @@ struct TerminalTab {
     id: TabId,
     node_id: String,
     node_name: String,
+    /// Optional user-assigned label (set via double-click or right-click rename).
+    custom_title: Option<String>,
     gen: u64,
     emulator: Emulator,
     size: (u16, u16),
@@ -305,6 +344,24 @@ struct TerminalTab {
     exited: Option<i32>,
     notice: String,
     error: String,
+}
+
+impl TerminalTab {
+    fn display_title(&self) -> &str {
+        self.custom_title.as_deref().unwrap_or(&self.node_name)
+    }
+}
+
+/// Active inline rename state for a terminal tab in the top tab strip.
+struct TabRenameState {
+    tab_id: TabId,
+    draft: String,
+    initial: String,
+    just_started: bool,
+}
+
+fn tab_rename_input_id(tab_id: TabId) -> egui::Id {
+    egui::Id::new(("wt-tab-rename-input", tab_id))
 }
 
 /// An independent WebRTC / stills remote desktop session tab.
@@ -335,8 +392,10 @@ struct DesktopTab {
     texture: Option<egui::TextureHandle>,
     size: (usize, usize),
     seen_seq: u64,
+    cursor_cache: super::worker::DeskCursor,
     cursor_tex: Option<(u64, egui::TextureHandle)>,
     ime_allowed: bool,
+    last_ime_rect: Option<egui::Rect>,
     ungrab_armed: bool,
     await_paste_frames: u8,
     adapter: super::input_adapter::AdapterState,
@@ -367,7 +426,7 @@ impl DesktopTab {
             },
             monitors: Vec::new(),
             monitor: 0,
-            quality: 70,
+            quality: 75,
             scale_mode: DeskScaleMode::Auto,
             max_fps,
             zoom: 1.0,
@@ -386,8 +445,10 @@ impl DesktopTab {
             texture: None,
             size: (0, 0),
             seen_seq: 0,
+            cursor_cache: super::worker::DeskCursor::default(),
             cursor_tex: None,
             ime_allowed: false,
+            last_ime_rect: None,
             ungrab_armed: false,
             await_paste_frames: 0,
             adapter: super::input_adapter::AdapterState::default(),
@@ -577,10 +638,26 @@ impl Tab {
 
     fn base_label(&self) -> &str {
         match self {
-            Self::Terminal(t) => &t.node_name,
+            Self::Terminal(t) => t.display_title(),
             Self::Desktop(d) => &d.node_name,
             Self::Files(f) => &f.node_name,
             Self::Settings { .. } => "Settings",
+        }
+    }
+
+    fn custom_title(&self) -> Option<&str> {
+        match self {
+            Self::Terminal(t) => t.custom_title.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn node_name(&self) -> Option<&str> {
+        match self {
+            Self::Terminal(t) => Some(&t.node_name),
+            Self::Desktop(d) => Some(&d.node_name),
+            Self::Files(f) => Some(&f.node_name),
+            Self::Settings { .. } => None,
         }
     }
 
@@ -630,7 +707,7 @@ impl Tab {
             Self::Terminal(_) => "Terminal",
             Self::Desktop(d) => {
                 if d.control {
-                    "Desktop (Control)"
+                    "Desktop"
                 } else {
                     "Desktop (View)"
                 }
@@ -682,6 +759,11 @@ struct ControllerPrefs {
     desk_clipboard_sync: bool,
     #[serde(default)]
     font_hint_dismissed: bool,
+    #[serde(default)]
+    local_echo_mode: super::term_local_echo::LocalEchoMode,
+    /// Preferred default desktop FPS (`0` uses the CLI/default `max_fps`).
+    #[serde(default)]
+    desktop_fps: u32,
 }
 
 fn load_controller_prefs(config_dir: &std::path::Path) -> ControllerPrefs {
@@ -715,6 +797,8 @@ pub struct ControllerApp {
     active_tab: TabId,
     next_tab_id: TabId,
     next_pty_gen: u64,
+    renaming_tab: Option<TabRenameState>,
+    tab_click_tracker: tabs::TabClickTracker,
     quick_menu_open: bool,
     quick_menu_anchor: Option<egui::Rect>,
     username: String,
@@ -722,6 +806,7 @@ pub struct ControllerApp {
     totp: String,
     ask_totp: bool,
     show_password: bool,
+    login_submitting: bool,
     advanced: bool,
     relay: String,
     pin: String,
@@ -739,9 +824,16 @@ pub struct ControllerApp {
     prefs: ControllerPrefs,
     /// Local controller Ed25519 public identity hex (for grant grantee verification & offer UI).
     controller_id: Option<String>,
+    /// Cached local node public hex (`data_dir`) to avoid per-frame disk reads in `grant_panel`.
+    local_node_id: Option<Option<String>>,
+    /// Short-lived per-node cache of `inspect_local_grant` to avoid per-frame disk reads.
+    grant_badge_cache: HashMap<String, (Instant, LocalGrantBadge)>,
     /// Paste buffer for importing a SignedGrant JSON or GrantOffer on Machine Detail.
     grant_paste_input: String,
+    /// When set, the next tab strip render scrolls the active tab into view.
+    scroll_active_tab_into_view: bool,
     window_focused: bool,
+    dwm_styled: bool,
     file_download_dir: String,
     link: String,
     enroll_open: bool,
@@ -790,6 +882,8 @@ pub struct ControllerApp {
     preview_ui: bool,
     /// Live autostart / view / data-dir hooks (counted; skipped in preview).
     live: super::LiveHooks,
+    /// Universal GUI text selection and right-click Copy engine.
+    text_select: super::text_select::GlobalTextSelect,
 }
 
 pub fn enter(
@@ -878,6 +972,7 @@ pub fn enter_with_opts(mut opts: EnterOpts) -> i32 {
     );
     app.hide_on_close = hide_on_close;
     app.perf_log = opts.perf_log;
+    app.debug_layout.enabled = cfg!(test) || opts.debug_inbox.is_some();
     app.debug_inbox = opts.debug_inbox;
     app.open_desktop = opts.open_desktop;
     if opts.preview_ui {
@@ -887,11 +982,13 @@ pub fn enter_with_opts(mut opts: EnterOpts) -> i32 {
     // Min size stays below the intentional rail fold breakpoint and below the
     // 725-wide narrow layout parent uses in GUI. Not a root cause of the
     // ~1085 restored-window rail (that was SHOW_AT=980 < 1085).
-    let viewport = egui::ViewportBuilder::default()
-        .with_title(app.window_title.clone())
-        .with_inner_size([iw, ih])
-        .with_min_inner_size([640.0, 480.0])
-        .with_visible(!opts.background);
+    let viewport = window_chrome::configure_viewport(
+        egui::ViewportBuilder::default()
+            .with_title(app.window_title.clone())
+            .with_inner_size([iw, ih])
+            .with_min_inner_size([640.0, 480.0])
+            .with_visible(!opts.background),
+    );
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -903,6 +1000,7 @@ pub fn enter_with_opts(mut opts: EnterOpts) -> i32 {
             egui_shared.set_egui_ctx(cc.egui_ctx.clone());
             theme::apply(&cc.egui_ctx);
             theme::apply_platform_zoom(&cc.egui_ctx);
+            app.dwm_styled = window_chrome::apply_platform_window_style();
             Ok(Box::new(app))
         }),
     ) {
@@ -1015,6 +1113,8 @@ impl ControllerApp {
             active_tab: MACHINES_TAB_ID,
             next_tab_id: 1,
             next_pty_gen: 1,
+            renaming_tab: None,
+            tab_click_tracker: tabs::TabClickTracker::default(),
             quick_menu_open: false,
             quick_menu_anchor: None,
             username: String::new(),
@@ -1022,6 +1122,7 @@ impl ControllerApp {
             totp: String::new(),
             ask_totp: false,
             show_password: false,
+            login_submitting: false,
             advanced: !pin.is_empty() || trust_is_custom(&trust),
             relay,
             pin,
@@ -1035,8 +1136,12 @@ impl ControllerApp {
             pins: Vec::new(),
             prefs,
             controller_id,
+            local_node_id: None,
+            grant_badge_cache: HashMap::new(),
             grant_paste_input: String::new(),
+            scroll_active_tab_into_view: false,
             window_focused: true,
+            dwm_styled: false,
             file_download_dir: default_download_dir,
             link: "relay".into(),
             enroll_open: false,
@@ -1075,6 +1180,7 @@ impl ControllerApp {
             selected_id: None,
             preview_ui,
             live,
+            text_select: super::text_select::GlobalTextSelect::default(),
         }
     }
 
@@ -1115,15 +1221,23 @@ impl ControllerApp {
                 self.autostart = autostart;
             }
         }
+        let on_settings = matches!(self.active_tab_ref(), Some(Tab::Settings { .. }));
+        let interval = if on_settings {
+            Duration::from_secs(5)
+        } else {
+            Duration::from_secs(15)
+        };
         if !self.preview_ui
             && !self.mock
-            && self.last_node.elapsed() > Duration::from_secs(5)
+            && self.last_node.elapsed() > interval
             && !self.bg_status_busy.swap(true, Ordering::AcqRel)
         {
             self.last_node = Instant::now();
             let live = self.live.clone();
             let data_dir = self.data_dir.clone();
             let config_dir = self.config_dir.clone();
+            let prev_line = self.node_line.clone();
+            let prev_autostart = self.autostart;
             let out = Arc::clone(&self.bg_status);
             let busy = Arc::clone(&self.bg_status_busy);
             let shared = Arc::clone(&self.shared);
@@ -1132,13 +1246,43 @@ impl ControllerApp {
                 .spawn(move || {
                     let node_line = node_summary(&live, &data_dir, &config_dir);
                     let autostart = live.start_on_login();
-                    if let Ok(mut slot) = out.lock() {
-                        *slot = Some((node_line, autostart));
+                    let changed = node_line != prev_line || autostart != prev_autostart;
+                    if changed {
+                        if let Ok(mut slot) = out.lock() {
+                            *slot = Some((node_line, autostart));
+                        }
                     }
                     busy.store(false, Ordering::Release);
-                    shared.request_repaint();
+                    if changed {
+                        shared.request_repaint();
+                    }
                 });
         }
+    }
+
+    fn cached_local_grant(&mut self, node_id: &str) -> LocalGrantBadge {
+        const TTL: Duration = Duration::from_secs(3);
+        if let Some((at, badge)) = self.grant_badge_cache.get(node_id) {
+            if at.elapsed() < TTL {
+                return badge.clone();
+            }
+        }
+        let badge = model::inspect_local_grant(
+            &self.config_dir,
+            node_id,
+            self.controller_id.as_deref(),
+        );
+        self.grant_badge_cache
+            .insert(node_id.to_string(), (Instant::now(), badge.clone()));
+        badge
+    }
+
+    fn cached_local_node_id(&mut self) -> Option<&str> {
+        if self.local_node_id.is_none() {
+            let loaded = agentlink_core::grant_request::node_public_hex(&self.data_dir).ok();
+            self.local_node_id = Some(loaded);
+        }
+        self.local_node_id.as_ref().and_then(|o| o.as_deref())
     }
 
     fn alloc_tab_id(&mut self) -> TabId {
@@ -1208,6 +1352,9 @@ impl ControllerApp {
     fn compute_tab_labels(&self) -> Vec<(TabId, String)> {
         let mut counts: HashMap<(u8, String), usize> = HashMap::new();
         for tab in &self.tabs {
+            if tab.custom_title().is_some() {
+                continue;
+            }
             let key = (
                 tab.kind_key(),
                 tab.node_id().unwrap_or("settings").to_string(),
@@ -1218,6 +1365,9 @@ impl ControllerApp {
         self.tabs
             .iter()
             .map(|tab| {
+                if let Some(custom) = tab.custom_title() {
+                    return (tab.id(), custom.to_string());
+                }
                 let key = (
                     tab.kind_key(),
                     tab.node_id().unwrap_or("settings").to_string(),
@@ -1232,6 +1382,96 @@ impl ControllerApp {
                 (tab.id(), label)
             })
             .collect()
+    }
+
+    fn begin_tab_rename(&mut self, ctx: Option<&egui::Context>, tab_id: TabId) {
+        if !self
+            .tabs
+            .iter()
+            .any(|t| matches!(t, Tab::Terminal(term) if term.id == tab_id))
+        {
+            return;
+        }
+        if self
+            .renaming_tab
+            .as_ref()
+            .is_some_and(|r| r.tab_id == tab_id)
+        {
+            return;
+        }
+        if self.renaming_tab.is_some() {
+            self.finish_tab_rename(ctx, true, false);
+        }
+        self.quick_menu_open = false;
+        self.tab_click_tracker.clear();
+        if self.active_tab != tab_id {
+            self.activate_tab(ctx, tab_id);
+        }
+        self.scroll_active_tab_into_view = true;
+        let Some(initial) = self.terminal_by_id_mut(tab_id).map(|t| {
+            t.emulator.focused = false;
+            t.display_title().to_string()
+        }) else {
+            return;
+        };
+        let len = initial.chars().count();
+        self.renaming_tab = Some(TabRenameState {
+            tab_id,
+            draft: initial.clone(),
+            initial,
+            just_started: true,
+        });
+        if let Some(ctx) = ctx {
+            let input_id = tab_rename_input_id(tab_id);
+            let mut state =
+                egui::text_edit::TextEditState::load(ctx, input_id).unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(len),
+            )));
+            state.store(ctx, input_id);
+            ctx.memory_mut(|m| m.request_focus(input_id));
+            ctx.request_repaint();
+        }
+    }
+
+    fn finish_tab_rename(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        commit: bool,
+        restore_focus: bool,
+    ) {
+        let Some(state) = self.renaming_tab.take() else {
+            return;
+        };
+        if commit {
+            if let Some(t) = self.terminal_by_id_mut(state.tab_id) {
+                match tabs::normalize_custom_title(&state.draft) {
+                    None => {
+                        t.custom_title = None;
+                    }
+                    Some(normalized) => {
+                        if t.custom_title.is_some() || normalized != state.initial {
+                            t.custom_title = Some(normalized);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ctx) = ctx {
+            let input_id = tab_rename_input_id(state.tab_id);
+            ctx.memory_mut(|m| {
+                if m.has_focus(input_id) {
+                    m.surrender_focus(input_id);
+                }
+            });
+            ctx.request_repaint();
+        }
+        if restore_focus {
+            if let Some(Tab::Terminal(t)) = self.active_tab_mut() {
+                t.emulator.refocus_after_chrome();
+            }
+        }
     }
 
     fn release_desktop_tab_input(&mut self, id: TabId) {
@@ -1279,6 +1519,16 @@ impl ControllerApp {
         if target != MACHINES_TAB_ID && !self.tabs.iter().any(|t| t.id() == target) {
             return;
         }
+        if self.active_tab != target {
+            self.text_select.clear();
+        }
+        if self
+            .renaming_tab
+            .as_ref()
+            .is_some_and(|r| r.tab_id != target)
+        {
+            self.finish_tab_rename(ctx, true, false);
+        }
         if self.active_tab == target {
             return;
         }
@@ -1294,6 +1544,7 @@ impl ControllerApp {
                 }
                 if d.ime_allowed {
                     d.ime_allowed = false;
+                    d.last_ime_rect = None;
                     if let Some(ctx) = ctx {
                         ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
                     }
@@ -1301,6 +1552,7 @@ impl ControllerApp {
             }
         }
         self.active_tab = target;
+        self.scroll_active_tab_into_view = target != MACHINES_TAB_ID;
         match self.tabs.iter().find(|t| t.id() == target) {
             Some(Tab::Desktop(d)) => {
                 self.shared.set_active_desktop_session(d.id);
@@ -1343,11 +1595,13 @@ impl ControllerApp {
         let size = (24u16, 80u16);
         let mut emulator = Emulator::new(size.0, size.1);
         emulator.set_allow_osc52(self.prefs.allow_osc52);
+        emulator.set_local_echo_mode(self.prefs.local_echo_mode);
         emulator.reset_local_echo(gen);
         let mut tab = TerminalTab {
             id,
             node_id: node.id.clone(),
             node_name: node.name.clone(),
+            custom_title: None,
             gen,
             emulator,
             size,
@@ -1377,11 +1631,13 @@ impl ControllerApp {
     fn restart_terminal_tab(&mut self, tab_id: TabId) {
         let new_gen = self.alloc_pty_gen();
         let allow_osc52 = self.prefs.allow_osc52;
+        let local_echo_mode = self.prefs.local_echo_mode;
         let Some((node_id, size, old_gen)) = self.terminal_by_id_mut(tab_id).map(|t| {
             let old_gen = t.gen;
             t.gen = new_gen;
             t.emulator = Emulator::new(t.size.0, t.size.1);
             t.emulator.set_allow_osc52(allow_osc52);
+            t.emulator.set_local_echo_mode(local_echo_mode);
             t.emulator.reset_local_echo(new_gen);
             t.emulator.focused = true;
             t.open = Some(Instant::now());
@@ -1433,7 +1689,12 @@ impl ControllerApp {
             return id;
         }
         let id = self.alloc_tab_id();
-        let mut desk = DesktopTab::new(id, node, control, self.max_fps);
+        let effective_fps = if !self.mock && self.prefs.desktop_fps > 0 {
+            self.prefs.desktop_fps.clamp(1, 60)
+        } else {
+            self.max_fps
+        };
+        let mut desk = DesktopTab::new(id, node, control, effective_fps);
         if self.mock {
             desk.monitors = mock_monitors();
             desk.hud = LiveHud {
@@ -1545,6 +1806,14 @@ impl ControllerApp {
         if id == MACHINES_TAB_ID {
             return;
         }
+        if self
+            .renaming_tab
+            .as_ref()
+            .is_some_and(|r| r.tab_id == id)
+        {
+            self.finish_tab_rename(ctx, false, false);
+        }
+        self.tab_click_tracker.clear();
         let Some(idx) = self.tabs.iter().position(|t| t.id() == id) else {
             return;
         };
@@ -1674,6 +1943,7 @@ impl ControllerApp {
     }
 
     fn reset_to_login(&mut self, ctx: Option<&egui::Context>, err: Option<String>) {
+        self.text_select.clear();
         self.release_all_desktop_inputs();
         for tab in &self.tabs {
             if let Tab::Desktop(d) = tab {
@@ -1697,6 +1967,8 @@ impl ControllerApp {
         self.shared.set_active_desktop_session(0);
         self.tabs.clear();
         self.active_tab = MACHINES_TAB_ID;
+        self.renaming_tab = None;
+        self.tab_click_tracker.clear();
         self.quick_menu_open = false;
         self.user = None;
         self.nodes.clear();
@@ -1720,7 +1992,9 @@ impl ControllerApp {
         });
         let Some((node_id, control, monitor, quality, scale, max_fps)) =
             self.desktop_by_id_mut(id).map(|d| {
+                d.cursor_cache = super::worker::DeskCursor::default();
                 d.cursor_tex = None;
+                d.last_ime_rect = None;
                 d.texture = None;
                 d.size = (0, 0);
                 d.seen_seq = 0;
@@ -1787,7 +2061,9 @@ impl ControllerApp {
         self.shared.reset_cursor_for(id);
         self.shared.clear_picture_for(id);
         if let Some(d) = self.desktop_by_id_mut(id) {
+            d.cursor_cache = super::worker::DeskCursor::default();
             d.cursor_tex = None;
+            d.last_ime_rect = None;
             d.texture = None;
             d.size = (0, 0);
             d.seen_seq = 0;
@@ -1812,7 +2088,9 @@ impl ControllerApp {
         self.shared.reset_cursor_for(id);
         self.shared.clear_picture_for(id);
         if let Some(d) = self.desktop_by_id_mut(id) {
+            d.cursor_cache = super::worker::DeskCursor::default();
             d.cursor_tex = None;
+            d.last_ime_rect = None;
             d.texture = None;
             d.size = (0, 0);
             d.seen_seq = 0;
@@ -1859,6 +2137,7 @@ impl ControllerApp {
         for event in self.shared.drain() {
             match event {
                 UiEvent::Ready { user } => {
+                    self.login_submitting = false;
                     self.user = user.clone();
                     if user.is_some() {
                         if !self.preview_ui && self.controller_id.is_none() {
@@ -1876,13 +2155,20 @@ impl ControllerApp {
                         self.reset_to_login(Some(ctx), None);
                     }
                 }
-                UiEvent::Nodes(nodes) => {
+                UiEvent::Nodes(mut nodes) => {
+                    nodes.sort_by(|a, b| {
+                        b.online
+                            .cmp(&a.online)
+                            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                    });
                     self.nodes = nodes;
                     self.nodes_loaded = true;
+                    self.grant_badge_cache.clear();
                     self.ensure_selection();
                     self.maybe_auto_open_desktop();
                 }
                 UiEvent::Failed(message) => {
+                    self.login_submitting = false;
                     if !self.preview_ui
                         && !self.mock
                         && model::auth_error_requires_login(&message)
@@ -1916,6 +2202,7 @@ impl ControllerApp {
                     }
                 }
                 UiEvent::TotpRequired(message) => {
+                    self.login_submitting = false;
                     self.ask_totp = true;
                     self.error = message;
                 }
@@ -1927,7 +2214,11 @@ impl ControllerApp {
                         self.notice = message;
                     }
                 }
-                UiEvent::Pty { gen, bytes } => {
+                UiEvent::Pty {
+                    gen,
+                    bytes,
+                    pty_meta,
+                } => {
                     let replies = if let Some(t) = self.terminal_by_gen_mut(gen) {
                         if !bytes.is_empty() {
                             t.got_output = true;
@@ -1935,13 +2226,29 @@ impl ControllerApp {
                             t.alive = true;
                             t.exited = None;
                         }
-                        t.emulator.feed(&bytes);
+                        t.emulator.feed_with_meta(&bytes, pty_meta);
                         t.emulator.take_writes()
                     } else {
                         Vec::new()
                     };
                     if !replies.is_empty() && !self.preview_ui {
-                        self.send(Cmd::PtyWriteGen { gen, data: replies });
+                        self.send(Cmd::PtyWriteGen {
+                            gen,
+                            data: replies,
+                            input_seq: None,
+                        });
+                    }
+                }
+                UiEvent::PtyMeta {
+                    gen,
+                    mode_supported,
+                    mode,
+                    input_seq_ack,
+                    rtt_us,
+                } => {
+                    if let Some(t) = self.terminal_by_gen_mut(gen) {
+                        t.emulator
+                            .apply_pty_meta(mode_supported, mode, input_seq_ack, rtt_us);
                     }
                 }
                 UiEvent::PtyExited { gen, code } => {
@@ -1972,8 +2279,15 @@ impl ControllerApp {
                 UiEvent::Dir {
                     session,
                     path,
-                    entries,
+                    mut entries,
                 } => {
+                    entries.sort_by(|left, right| {
+                        right
+                            .is_dir
+                            .cmp(&left.is_dir)
+                            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+                            .then_with(|| left.name.cmp(&right.name))
+                    });
                     if let Some(f) = self.files_by_id_mut(session) {
                         f.dir = path.clone();
                         f.path_input = path;
@@ -1985,6 +2299,7 @@ impl ControllerApp {
                 }
                 UiEvent::File { session, file } => {
                     if let Some(f) = self.files_by_id_mut(session) {
+                        f.loading = false;
                         f.error.clear();
                         f.editor = Some(Editor {
                             path: file.path,
@@ -2011,6 +2326,7 @@ impl ControllerApp {
                 }
                 UiEvent::FilesNotice { session, message } => {
                     if let Some(f) = self.files_by_id_mut(session) {
+                        f.loading = false;
                         f.notice = message;
                     }
                 }
@@ -2112,7 +2428,6 @@ impl ControllerApp {
                     }
                 }
             }
-            ctx.request_repaint();
         }
 
         let mut got_frame = false;
@@ -2122,6 +2437,14 @@ impl ControllerApp {
             let Tab::Desktop(d) = tab else {
                 continue;
             };
+            // Expire desktop toasts across ALL tabs so background toasts never
+            // keep the 250ms idle timer alive forever.
+            if d.toast
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4))
+            {
+                d.toast = None;
+            }
             if let Some(at) = self.shared.last_frame_at_for(d.id) {
                 d.last_frame = Some(at);
             }
@@ -2157,7 +2480,6 @@ impl ControllerApp {
                         // keeping a dead 4-33 MiB `self.picture` copy (`DESK-11`).
                         self.shared.recycle_rgba(rgba);
                         got_frame = true;
-                        ctx.request_repaint();
                     } else {
                         self.shared.recycle_rgba(picture.rgba);
                     }
@@ -2211,11 +2533,16 @@ impl ControllerApp {
         // on every frame, cursor, and UI event. Only schedule a slow timer when an
         // active UI animation/timeout needs wall-clock ticks (never burn 12.5fps idle!).
         if !got_frame {
-            let active_mock_live = self.mock
-                && matches!(
-                    self.active_tab_ref(),
-                    Some(Tab::Desktop(d)) if !d.user_stopped
-                );
+            let active_mock_fps = if self.mock {
+                match self.active_tab_ref() {
+                    Some(Tab::Desktop(d)) if !d.user_stopped => {
+                        Some(if d.max_fps > 0 { d.max_fps } else { self.max_fps }.clamp(1, 60))
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let any_pending = self.tabs.iter().any(|t| match t {
                 Tab::Desktop(d) => d.connect_started.is_some() || d.toast.is_some(),
                 Tab::Terminal(term) => term.open.is_some(),
@@ -2223,9 +2550,30 @@ impl ControllerApp {
                 Tab::Settings { .. } => false,
             });
             let active_fs = matches!(self.active_tab_ref(), Some(Tab::Desktop(d)) if d.fullscreen);
-            if active_mock_live {
-                ctx.request_repaint_after(Duration::from_millis(33));
+            let stale_wake = match self.active_tab_ref() {
+                Some(Tab::Desktop(d))
+                    if !self.mock && !d.user_stopped && !d.connect_failed && d.texture.is_some() =>
+                {
+                    d.last_frame.and_then(|at| {
+                        let elapsed = at.elapsed();
+                        if elapsed < super::chrome::FRAME_STALE_AFTER {
+                            Some(
+                                super::chrome::FRAME_STALE_AFTER
+                                    .saturating_sub(elapsed)
+                                    .saturating_add(Duration::from_millis(25)),
+                            )
+                        } else {
+                            None
+                        }
+                    })
+                }
+                _ => None,
+            };
+            if let Some(fps) = active_mock_fps {
+                let frame_ms = (1000 / fps.max(1) as u64).max(16);
+                ctx.request_repaint_after(Duration::from_millis(frame_ms));
             } else if any_pending
+                || self.login_submitting
                 || matches!(self.auth, AuthScreen::Restoring)
                 || (matches!(self.auth, AuthScreen::Workspace)
                     && self.active_tab == MACHINES_TAB_ID
@@ -2235,6 +2583,9 @@ impl ControllerApp {
                 ctx.request_repaint_after(Duration::from_millis(250));
             } else if active_fs {
                 ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            if let Some(wait) = stale_wake {
+                ctx.request_repaint_after(wait);
             }
         }
     }
@@ -2333,7 +2684,7 @@ impl ControllerApp {
                     format!("Desktop — {} ({mode}) · AgentLink", d.node_name)
                 }
             }
-            Some(Tab::Terminal(t)) => format!("Terminal — {} · AgentLink", t.node_name),
+            Some(Tab::Terminal(t)) => format!("Terminal — {} · AgentLink", t.display_title()),
             Some(Tab::Files(f)) => format!("Files — {} · AgentLink", f.node_name),
             Some(Tab::Settings { .. }) => "Settings · AgentLink".into(),
             None => "AgentLink".into(),
@@ -2384,7 +2735,7 @@ impl eframe::App for ControllerApp {
 
 impl ControllerApp {
     fn handle_tab_shortcuts(&mut self, ctx: &egui::Context) {
-        if !matches!(self.auth, AuthScreen::Workspace) {
+        if !matches!(self.auth, AuthScreen::Workspace) || self.renaming_tab.is_some() {
             return;
         }
         let desktop_captured = matches!(self.active_tab_ref(), Some(Tab::Desktop(d)) if d.capture_keys);
@@ -2434,6 +2785,7 @@ impl ControllerApp {
             );
         }
         self.debug_layout.clear();
+        self.text_select.begin_frame(ctx);
         self.sync_window_size(ctx);
         self.pump(ctx);
 
@@ -2453,6 +2805,7 @@ impl ControllerApp {
         if let Some(Tab::Desktop(d)) = self.active_tab_mut() {
             if d.ime_allowed && !(d.capture_keys && !d.input_blocked) {
                 d.ime_allowed = false;
+                d.last_ime_rect = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
             }
         }
@@ -2461,9 +2814,28 @@ impl ControllerApp {
         // emulator consumes keys for the PTY, and leave captured Desktop keys untouched.
         self.handle_tab_shortcuts(ctx);
 
-        if !self.quick_menu_open {
+        if !self.quick_menu_open && self.renaming_tab.is_none() {
+            let gui_selected = self
+                .text_select
+                .has_selection()
+                .then(|| self.text_select.selected_text().to_owned());
             if let Some(Tab::Terminal(t)) = self.active_tab_mut() {
                 if t.emulator.focused && (t.alive || t.open.is_some()) {
+                    // If the user selected GUI text outside the terminal canvas
+                    // (e.g. a banner or tab label) and pressed Ctrl+C, let
+                    // GlobalTextSelect handle Copy instead of sending ^C to PTY.
+                    if let Some(sel_text) = gui_selected {
+                        if t.emulator.selection_text().is_none() {
+                            let copied_gui = ctx.input_mut(|i| {
+                                let before = i.events.len();
+                                i.events.retain(|e| !matches!(e, egui::Event::Copy));
+                                i.events.len() != before
+                            });
+                            if copied_gui {
+                                ctx.copy_text(sel_text);
+                            }
+                        }
+                    }
                     t.emulator.consume_focused_keys(ctx);
                 }
             }
@@ -2475,6 +2847,12 @@ impl ControllerApp {
 
         match self.auth {
             AuthScreen::Login => {
+                window_chrome::paint_minimal_title_bar(
+                    ctx,
+                    &self.window_title,
+                    self.hide_on_close,
+                    self.window_focused,
+                );
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(theme::BG_PAGE))
                     .show(ctx, |ui| {
@@ -2489,6 +2867,12 @@ impl ControllerApp {
                     });
             }
             AuthScreen::Restoring => {
+                window_chrome::paint_minimal_title_bar(
+                    ctx,
+                    &self.window_title,
+                    self.hide_on_close,
+                    self.window_focused,
+                );
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE.fill(theme::BG_PAGE))
                     .show(ctx, |ui| {
@@ -2619,6 +3003,19 @@ impl ControllerApp {
                 }
             }
         }
+        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let is_fullscreen = matches!(self.active_tab_ref(), Some(Tab::Desktop(d)) if d.fullscreen)
+            || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        window_chrome::paint_window_resize_handles(ctx, is_maximized, is_fullscreen);
+        window_chrome::paint_outer_frame_border(ctx, is_maximized, is_fullscreen, self.dwm_styled);
+        let block_copy_shortcut = matches!(
+            self.active_tab_ref(),
+            Some(Tab::Desktop(d)) if d.capture_keys && !d.input_blocked
+        ) || matches!(
+            self.active_tab_ref(),
+            Some(Tab::Terminal(t)) if t.emulator.focused && t.emulator.selection_text().is_some()
+        );
+        self.text_select.end_frame(ctx, block_copy_shortcut);
         self.sync_window_title(ctx);
     }
 }
@@ -2704,6 +3101,8 @@ impl ControllerApp {
                                                 .layout(egui::Layout::top_down(egui::Align::Min)),
                                         );
                                         main_ui.set_clip_rect(main_rect);
+                                        main_ui.spacing_mut().item_spacing =
+                                            egui::vec2(theme::SPACE_SM, theme::SPACE_SM);
                                         egui::Frame::NONE
                                             .inner_margin(egui::Margin::symmetric(24, 8))
                                             .show(&mut main_ui, |ui| {
@@ -2725,33 +3124,63 @@ impl ControllerApp {
     }
 
     fn paint_tab_bar(&mut self, ctx: &egui::Context) {
+        struct TabBarEntry {
+            id: TabId,
+            label: String,
+            icon: TabIcon,
+            dot: TabDot,
+            kind_label: &'static str,
+            is_terminal: bool,
+            node_id: Option<String>,
+            node_name: Option<String>,
+            custom_title: Option<String>,
+        }
+
         let mut switch_to: Option<TabId> = None;
         let mut close_tab: Option<TabId> = None;
         let mut duplicate_node: Option<NodeInfo> = None;
         let mut close_others: Option<TabId> = None;
+        let mut start_rename: Option<TabId> = None;
+        let mut terminal_primary_click: Option<(TabId, egui::Pos2)> = None;
+        let mut rename_commit = false;
+        let mut rename_cancel = false;
         let mut new_terminal = false;
         let mut toggle_menu = false;
         let mut open_settings = false;
+        let mut win_action: Option<window_chrome::WindowControlAction> = None;
+        let mut drag_action: Option<window_chrome::TitlebarDragAction> = None;
+        let mut active_tab_rect: Option<egui::Rect> = None;
+        let scroll_active = std::mem::take(&mut self.scroll_active_tab_into_view);
+        let mut renaming = self.renaming_tab.take();
+        let click_time = ctx.input(|i| i.time);
+        let any_primary_click = ctx.input(|i| i.pointer.primary_clicked());
+        let is_maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let is_fullscreen = matches!(self.active_tab_ref(), Some(Tab::Desktop(d)) if d.fullscreen)
+            || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+        let left_pad = 6 + window_chrome::macos_traffic_lights_pad(is_fullscreen) as i8;
+        let right_pad = if window_chrome::uses_custom_window_controls() {
+            0
+        } else {
+            6
+        };
 
         let labels = self.compute_tab_labels();
-        let tab_metas: Vec<(TabId, String, TabIcon, TabDot, &'static str, bool, Option<String>)> =
-            self.tabs
-                .iter()
-                .zip(labels.into_iter())
-                .map(|(tab, (id, label))| {
-                    let is_terminal = matches!(tab, Tab::Terminal(_));
-                    let node_id = tab.node_id().map(ToString::to_string);
-                    (
-                        id,
-                        label,
-                        tab.icon(),
-                        tab.dot(),
-                        tab.kind_label(),
-                        is_terminal,
-                        node_id,
-                    )
-                })
-                .collect();
+        let tab_metas: Vec<TabBarEntry> = self
+            .tabs
+            .iter()
+            .zip(labels.into_iter())
+            .map(|(tab, (id, label))| TabBarEntry {
+                id,
+                label,
+                icon: tab.icon(),
+                dot: tab.dot(),
+                kind_label: tab.kind_label(),
+                is_terminal: matches!(tab, Tab::Terminal(_)),
+                node_id: tab.node_id().map(ToString::to_string),
+                node_name: tab.node_name().map(ToString::to_string),
+                custom_title: tab.custom_title().map(ToString::to_string),
+            })
+            .collect();
 
         let bar_resp = egui::TopBottomPanel::top("tab_bar")
             .exact_height(theme::TAB_BAR_HEIGHT)
@@ -2759,13 +3188,20 @@ impl ControllerApp {
             .frame(
                 egui::Frame::NONE
                     .fill(theme::TAB_STRIP_BG)
-                    .inner_margin(egui::Margin::symmetric(6, 0)),
+                    .inner_margin(egui::Margin {
+                        left: left_pad,
+                        right: right_pad,
+                        top: 0,
+                        bottom: 0,
+                    }),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(3.0, 0.0);
                 let full_rect = ui.max_rect();
                 let bar_w = full_rect.width().max(1.0);
-                let show_account = bar_w >= 580.0;
+                let win_ctrl_w = window_chrome::controls_total_width();
+                let show_account =
+                    bar_w >= if win_ctrl_w > 0.0 { 720.0 } else { 580.0 };
 
                 let account_text = if self.preview_ui {
                     Some("Preview".to_string())
@@ -2788,12 +3224,20 @@ impl ControllerApp {
                     0.0
                 };
                 let settings_w = 28.0_f32;
-                let right_w = settings_w + if account_w > 0.0 { account_w + 6.0 } else { 0.0 };
+                let win_ctrl_extra = if win_ctrl_w > 0.0 {
+                    win_ctrl_w + 13.0
+                } else {
+                    0.0
+                };
+                let right_w = win_ctrl_extra
+                    + settings_w
+                    + if account_w > 0.0 { account_w + 6.0 } else { 0.0 };
                 let pinned_w = theme::TAB_PINNED_WIDTH;
-                let split_w = 52.0_f32;
+                let split_w = 56.0_f32;
+                let drag_reserve = 36.0_f32;
                 let gap_budget = tab_metas.len().saturating_sub(1) as f32 * 3.0;
                 let session_avail_w =
-                    (bar_w - pinned_w - right_w - split_w - 22.0).max(0.0);
+                    (bar_w - pinned_w - right_w - split_w - drag_reserve).max(0.0);
                 let (tab_w, needs_scroll) = tabs::compute_session_tab_width(
                     (session_avail_w - gap_budget).max(0.0),
                     tab_metas.len(),
@@ -2813,15 +3257,118 @@ impl ControllerApp {
                         false,
                         false,
                         "All machines (Ctrl+Shift+M)",
+                        None,
                     );
                     self.debug_layout
                         .note_tab_item("tab_machines", machines_resp.rect);
+                    if is_machines_active {
+                        active_tab_rect = Some(machines_resp.rect);
+                    }
                     if machines_resp.clicked {
                         switch_to = Some(MACHINES_TAB_ID);
                     }
 
                     // 2. Closable session / settings tabs
+                    let mut closable_tab_rects: Vec<egui::Rect> = Vec::new();
                     if !tab_metas.is_empty() {
+                        let mut paint_session_tabs = |ui: &mut egui::Ui, in_scroll: bool| {
+                            let clip = ui.clip_rect();
+                            for entry in &tab_metas {
+                                let active = self.active_tab == entry.id;
+                                let active_is_term = active && entry.is_terminal;
+                                let tooltip = match (
+                                    entry.custom_title.as_deref(),
+                                    entry.node_name.as_deref(),
+                                ) {
+                                    (Some(custom), Some(node_name)) if custom != node_name => {
+                                        format!(
+                                            "{} · {custom} ({node_name})\nDouble-click to rename",
+                                            entry.kind_label
+                                        )
+                                    }
+                                    _ if entry.is_terminal => format!(
+                                        "{} · {}\nDouble-click to rename",
+                                        entry.kind_label, entry.label
+                                    ),
+                                    _ => format!("{} · {}", entry.kind_label, entry.label),
+                                };
+                                let is_entry_renaming =
+                                    renaming.as_ref().is_some_and(|s| s.tab_id == entry.id);
+                                let rename_slot = renaming
+                                    .as_mut()
+                                    .filter(|state| state.tab_id == entry.id);
+                                let r = self.paint_single_tab_widget(
+                                    ui,
+                                    entry.id,
+                                    &entry.label,
+                                    entry.icon,
+                                    entry.dot,
+                                    tab_w,
+                                    active,
+                                    true,
+                                    active_is_term,
+                                    &tooltip,
+                                    rename_slot,
+                                );
+                                if !is_entry_renaming {
+                                    closable_tab_rects.push(visible_rect(r.rect, clip));
+                                }
+                                if active {
+                                    if in_scroll {
+                                        if scroll_active {
+                                            ui.scroll_to_rect(r.rect, None);
+                                        }
+                                        let vis = visible_rect(r.rect, clip);
+                                        if vis.width() > 2.0 {
+                                            active_tab_rect = Some(vis);
+                                        }
+                                    } else {
+                                        active_tab_rect = Some(r.rect);
+                                    }
+                                }
+                                self.debug_layout.note_tab_visible(
+                                    &format!("tab:{}", entry.id),
+                                    r.rect,
+                                    clip,
+                                );
+                                if let Some(c_rect) = r.close_rect {
+                                    self.debug_layout.note_tab_visible(
+                                        &format!("tab_close:{}", entry.id),
+                                        c_rect,
+                                        clip,
+                                    );
+                                }
+                                if r.rename_cancel {
+                                    rename_cancel = true;
+                                } else if r.rename_commit {
+                                    rename_commit = true;
+                                }
+                                if r.close_clicked || r.middle_clicked {
+                                    close_tab = Some(entry.id);
+                                } else if r.ctx_rename {
+                                    start_rename = Some(entry.id);
+                                } else if let Some(pos) = r.rename_click_pos {
+                                    terminal_primary_click = Some((entry.id, pos));
+                                } else if r.clicked {
+                                    switch_to = Some(entry.id);
+                                }
+                                if r.ctx_duplicate {
+                                    if let Some(nid) = entry.node_id.as_deref() {
+                                        let fallback =
+                                            entry.node_name.as_deref().unwrap_or(&entry.label);
+                                        duplicate_node =
+                                            Some(self.terminal_target_node(nid, fallback));
+                                    }
+                                }
+                                if r.ctx_close {
+                                    close_tab = Some(entry.id);
+                                }
+                                if r.ctx_close_others {
+                                    close_others = Some(entry.id);
+                                }
+                            }
+                        };
+
                         if needs_scroll && session_avail_w > 40.0 {
                             ui.allocate_ui_with_layout(
                                 egui::vec2(session_avail_w, theme::TAB_BAR_HEIGHT),
@@ -2836,110 +3383,16 @@ impl ControllerApp {
                                         .auto_shrink([false, false])
                                         .show(ui, |ui| {
                                             ui.spacing_mut().item_spacing = egui::vec2(3.0, 0.0);
-                                            let sclip = ui.clip_rect();
-                                            for (
-                                                id,
-                                                label,
-                                                icon,
-                                                dot,
-                                                kind_lbl,
-                                                is_term,
-                                                node_id,
-                                            ) in &tab_metas
-                                            {
-                                                let active = self.active_tab == *id;
-                                                let active_is_term = active && *is_term;
-                                                let r = self.paint_single_tab_widget(
-                                                    ui,
-                                                    *id,
-                                                    label,
-                                                    *icon,
-                                                    *dot,
-                                                    tab_w,
-                                                    active,
-                                                    true,
-                                                    active_is_term,
-                                                    &format!("{kind_lbl} · {label}"),
-                                                );
-                                                self.debug_layout.note_tab_visible(
-                                                    &format!("tab:{id}"),
-                                                    r.rect,
-                                                    sclip,
-                                                );
-                                                if let Some(c_rect) = r.close_rect {
-                                                    self.debug_layout.note_tab_visible(
-                                                        &format!("tab_close:{id}"),
-                                                        c_rect,
-                                                        sclip,
-                                                    );
-                                                }
-                                                if r.close_clicked || r.middle_clicked {
-                                                    close_tab = Some(*id);
-                                                } else if r.clicked {
-                                                    switch_to = Some(*id);
-                                                }
-                                                if r.ctx_duplicate {
-                                                    if let Some(nid) = node_id {
-                                                        duplicate_node = Some(
-                                                            self.terminal_target_node(nid, label),
-                                                        );
-                                                    }
-                                                }
-                                                if r.ctx_close {
-                                                    close_tab = Some(*id);
-                                                }
-                                                if r.ctx_close_others {
-                                                    close_others = Some(*id);
-                                                }
-                                            }
+                                            paint_session_tabs(ui, true);
                                         });
                                 },
                             );
                         } else {
-                            let clip = ui.clip_rect();
-                            for (id, label, icon, dot, kind_lbl, is_term, node_id) in &tab_metas {
-                                let active = self.active_tab == *id;
-                                let active_is_term = active && *is_term;
-                                let r = self.paint_single_tab_widget(
-                                    ui,
-                                    *id,
-                                    label,
-                                    *icon,
-                                    *dot,
-                                    tab_w,
-                                    active,
-                                    true,
-                                    active_is_term,
-                                    &format!("{kind_lbl} · {label}"),
-                                );
-                                self.debug_layout
-                                    .note_tab_visible(&format!("tab:{id}"), r.rect, clip);
-                                if let Some(c_rect) = r.close_rect {
-                                    self.debug_layout.note_tab_visible(
-                                        &format!("tab_close:{id}"),
-                                        c_rect,
-                                        clip,
-                                    );
-                                }
-                                if r.close_clicked || r.middle_clicked {
-                                    close_tab = Some(*id);
-                                } else if r.clicked {
-                                    switch_to = Some(*id);
-                                }
-                                if r.ctx_duplicate {
-                                    if let Some(nid) = node_id {
-                                        duplicate_node =
-                                            Some(self.terminal_target_node(nid, label));
-                                    }
-                                }
-                                if r.ctx_close {
-                                    close_tab = Some(*id);
-                                }
-                                if r.ctx_close_others {
-                                    close_others = Some(*id);
-                                }
-                            }
+                            paint_session_tabs(ui, false);
                         }
+                    }
+                    for r in closable_tab_rects {
+                        self.text_select.exclude_custom_context_menu(r);
                     }
 
                     // 3. Split [ + | ▾ ] button
@@ -3005,9 +3458,28 @@ impl ControllerApp {
                         toggle_menu = true;
                     }
 
-                    // 4. Right side: Settings icon + compact account pill
+                    // 4. Right side: Window controls (Win/Linux) + Settings icon + account pill + drag handle
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                        if window_chrome::uses_custom_window_controls() {
+                            let (act, rects) = window_chrome::paint_window_controls(
+                                ui,
+                                is_maximized,
+                                is_fullscreen,
+                                self.hide_on_close,
+                                self.window_focused,
+                            );
+                            if act.is_some() {
+                                win_action = act;
+                            }
+                            self.debug_layout.note_tab_item("win_close", rects.close);
+                            self.debug_layout
+                                .note_tab_item("win_maximize", rects.maximize);
+                            self.debug_layout
+                                .note_tab_item("win_minimize", rects.minimize);
+                            window_chrome::paint_controls_divider(ui);
+                        }
+
                         let is_settings_active =
                             matches!(self.active_tab_ref(), Some(Tab::Settings { .. }));
                         let (set_rect, set_resp) = ui.allocate_exact_size(
@@ -3069,9 +3541,33 @@ impl ControllerApp {
                                     );
                             }
                         }
+
+                        // Remaining empty space between [ + | ▾ ] and right controls doubles as
+                        // the native window drag bar (plus double-click to maximize/restore).
+                        let drag_rect = ui.available_rect_before_wrap();
+                        if let Some(da) = window_chrome::interact_titlebar_drag(
+                            ui,
+                            drag_rect,
+                            "tab-bar-drag",
+                            is_fullscreen,
+                        ) {
+                            drag_action = Some(da);
+                        }
                     });
                 });
             });
+
+        self.renaming_tab = renaming;
+
+        if let Some((tab_id, pos)) = terminal_primary_click {
+            if self.tab_click_tracker.record_click(tab_id, click_time, pos) {
+                start_rename = Some(tab_id);
+            } else {
+                switch_to = Some(tab_id);
+            }
+        } else if any_primary_click {
+            self.tab_click_tracker.clear();
+        }
 
         let bar_rect = bar_resp.response.rect;
         self.debug_layout.tab_bar_rect = rect_xywh(bar_rect);
@@ -3079,24 +3575,69 @@ impl ControllerApp {
             egui::Order::Middle,
             egui::Id::new("tab-bar-hairline"),
         ));
-        painter.line_segment(
-            [
-                egui::pos2(bar_rect.left(), bar_rect.bottom()),
-                egui::pos2(bar_rect.right(), bar_rect.bottom()),
-            ],
-            egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE),
-        );
+        let hairline = egui::Stroke::new(1.0_f32, theme::BORDER_SUBTLE);
+        if let Some(ar) = active_tab_rect {
+            if ar.left() > bar_rect.left() + 0.5 {
+                painter.line_segment(
+                    [
+                        egui::pos2(bar_rect.left(), bar_rect.bottom()),
+                        egui::pos2(ar.left(), bar_rect.bottom()),
+                    ],
+                    hairline,
+                );
+            }
+            if ar.right() < bar_rect.right() - 0.5 {
+                painter.line_segment(
+                    [
+                        egui::pos2(ar.right(), bar_rect.bottom()),
+                        egui::pos2(bar_rect.right(), bar_rect.bottom()),
+                    ],
+                    hairline,
+                );
+            }
+        } else {
+            painter.line_segment(
+                [
+                    egui::pos2(bar_rect.left(), bar_rect.bottom()),
+                    egui::pos2(bar_rect.right(), bar_rect.bottom()),
+                ],
+                hairline,
+            );
+        }
+
+        let closing_renamed = close_tab.is_some()
+            && close_tab == self.renaming_tab.as_ref().map(|r| r.tab_id);
+        let has_followup = close_tab.is_some()
+            || close_others.is_some()
+            || duplicate_node.is_some()
+            || start_rename.is_some()
+            || switch_to.is_some()
+            || new_terminal
+            || toggle_menu
+            || open_settings;
+        if closing_renamed {
+            self.finish_tab_rename(Some(ctx), false, false);
+        } else if rename_cancel {
+            self.finish_tab_rename(Some(ctx), false, !has_followup);
+        } else if rename_commit {
+            self.finish_tab_rename(Some(ctx), true, !has_followup);
+        }
 
         if let Some(id) = close_tab {
             self.request_close_tab(Some(ctx), id);
         } else if let Some(keep) = close_others {
+            self.finish_tab_rename(Some(ctx), true, false);
             self.close_other_tabs(Some(ctx), keep);
         } else if let Some(node) = duplicate_node {
+            self.finish_tab_rename(Some(ctx), true, false);
             self.open_terminal_tab(&node);
+        } else if let Some(id) = start_rename {
+            self.begin_tab_rename(Some(ctx), id);
         } else if let Some(target) = switch_to {
             self.activate_tab(Some(ctx), target);
         }
         if new_terminal {
+            self.finish_tab_rename(Some(ctx), true, false);
             self.quick_menu_open = false;
             if let Some(node) = self.quick_new_terminal_target() {
                 self.open_terminal_tab(&node);
@@ -3105,14 +3646,30 @@ impl ControllerApp {
             }
         }
         if toggle_menu {
+            self.finish_tab_rename(Some(ctx), true, false);
             self.quick_menu_open = !self.quick_menu_open;
         }
         if open_settings {
+            self.finish_tab_rename(Some(ctx), true, false);
             self.quick_menu_open = false;
             self.open_settings_tab();
         }
+        let exited_fullscreen = if let Some(act) = win_action {
+            window_chrome::apply_window_control_action(ctx, act, is_maximized, is_fullscreen)
+        } else if let Some(da) = drag_action {
+            window_chrome::apply_titlebar_drag_action(ctx, da, is_maximized, is_fullscreen)
+        } else {
+            false
+        };
+        if exited_fullscreen {
+            if let Some(Tab::Desktop(d)) = self.active_tab_mut() {
+                d.fullscreen = false;
+                d.ui_pointer = Instant::now();
+            }
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn paint_single_tab_widget(
         &self,
         ui: &mut egui::Ui,
@@ -3125,7 +3682,9 @@ impl ControllerApp {
         closable: bool,
         is_terminal: bool,
         tooltip: &str,
+        rename: Option<&mut TabRenameState>,
     ) -> TabWidgetOutcome {
+        let is_renaming = rename.is_some();
         let (outer, _) = ui.allocate_exact_size(
             egui::vec2(width.max(48.0), theme::TAB_BAR_HEIGHT),
             egui::Sense::hover(),
@@ -3148,7 +3707,11 @@ impl ControllerApp {
         let body_resp = ui.interact(
             tab_rect,
             ui.id().with(("wt-tab-body", id)),
-            egui::Sense::click(),
+            if is_renaming {
+                egui::Sense::hover()
+            } else {
+                egui::Sense::click()
+            },
         );
         let close_resp = close_rect.map(|r| {
             ui.interact(
@@ -3219,20 +3782,128 @@ impl ControllerApp {
             text_left += 9.0;
         }
         let text_right = tab_rect.right() - if closable { close_w + 8.0 } else { 8.0 };
-        if text_right > text_left + 8.0 {
+        let mut rename_commit = false;
+        let mut rename_cancel = false;
+        let mut edit_hovered = false;
+
+        if let Some(rename_state) = rename {
+            let edit_h = 22.0_f32.min(tab_rect.height() - 4.0);
+            let edit_left = (text_left - 3.0).max(icon_rect.right() + 2.0);
+            let edit_right = (text_right + 3.0).min(
+                close_rect
+                    .map(|r| r.left() - 2.0)
+                    .unwrap_or(tab_rect.right() - 4.0),
+            );
+            if edit_right > edit_left + 12.0 {
+                let edit_rect = egui::Rect::from_center_size(
+                    egui::pos2((edit_left + edit_right) * 0.5, tab_rect.center().y),
+                    egui::vec2(edit_right - edit_left, edit_h),
+                );
+                let font = egui::FontId::new(theme::SECONDARY_SIZE, theme::font_medium());
+                let row_h = ui.fonts(|f| f.row_height(&font));
+                let v_pad = super::field_pad::text_edit_v_margin_from_row_height(edit_h, row_h)
+                    .round()
+                    .clamp(0.0, 8.0) as i8;
+                let input_id = tab_rename_input_id(id);
+                let mut child_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("wt-tab-rename-box", id))
+                        .max_rect(edit_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                child_ui.set_clip_rect(edit_rect.intersect(ui.clip_rect()));
+                let mut visuals = child_ui.visuals().clone();
+                visuals.extreme_bg_color = theme::BG_INPUT;
+                visuals.selection.bg_fill = theme::ACCENT_BG;
+                visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
+                visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
+                visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
+                visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(4);
+                visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
+                visuals.widgets.active.corner_radius = egui::CornerRadius::same(4);
+                *child_ui.visuals_mut() = visuals;
+
+                let mut output = super::text_select::show_editable_text_edit(
+                    &mut child_ui,
+                    &mut rename_state.draft,
+                    false,
+                    |draft| {
+                        egui::TextEdit::singleline(draft)
+                            .id(input_id)
+                            .font(font)
+                            .text_color(theme::TEXT_PRIMARY)
+                            .char_limit(tabs::MAX_CUSTOM_TITLE_CHARS)
+                            .desired_width((edit_rect.width() - 8.0).max(16.0))
+                            .min_size(egui::vec2(edit_rect.width(), edit_h))
+                            .margin(egui::Margin::symmetric(4, v_pad))
+                    },
+                );
+                edit_hovered = output.response.hovered();
+                let rename_menu_active = output.response.context_menu_opened()
+                    || super::text_select::has_pending_refocus(ui.ctx(), input_id);
+
+                let has_ime_event = ui.input(|i| {
+                    i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)))
+                });
+                let esc_pressed =
+                    !has_ime_event && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                let enter_pressed =
+                    !has_ime_event && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                if rename_state.just_started {
+                    rename_state.just_started = false;
+                    if esc_pressed {
+                        rename_cancel = true;
+                        output.response.surrender_focus();
+                    } else if enter_pressed {
+                        rename_commit = true;
+                        output.response.surrender_focus();
+                    } else {
+                        output.response.request_focus();
+                        if !output.response.changed() {
+                            let len = rename_state.draft.chars().count();
+                            output.state.cursor.set_char_range(Some(
+                                egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(len),
+                                ),
+                            ));
+                            output.state.store(ui.ctx(), output.response.id);
+                        }
+                    }
+                } else if esc_pressed {
+                    rename_cancel = true;
+                    output.response.surrender_focus();
+                } else if !rename_menu_active
+                    && (enter_pressed
+                        || output.response.lost_focus()
+                        || !output.response.has_focus())
+                {
+                    rename_commit = true;
+                    if output.response.has_focus() {
+                        output.response.surrender_focus();
+                    }
+                }
+            }
+        } else if text_right > text_left + 8.0 {
+            let max_w = text_right - text_left;
             let text_clip = egui::Rect::from_min_max(
                 egui::pos2(text_left, tab_rect.top()),
                 egui::pos2(text_right, tab_rect.bottom()),
             );
-            let galley = ui.painter().layout_no_wrap(
-                label.to_string(),
-                egui::FontId::proportional(theme::SECONDARY_SIZE),
-                fg,
-            );
+            let font = if active {
+                egui::FontId::new(theme::SECONDARY_SIZE, theme::font_medium())
+            } else {
+                egui::FontId::proportional(theme::SECONDARY_SIZE)
+            };
+            let galley = layout_ellipsized_singleline(ui, label, font, fg, max_w);
             let ty = tab_rect.center().y - galley.size().y * 0.5;
             ui.painter()
                 .with_clip_rect(text_clip)
                 .galley(egui::pos2(text_left, ty), galley, fg);
+        }
+        if hovered && !edit_hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
         if let (Some(c_rect), Some(c_resp)) = (close_rect, &close_resp) {
@@ -3254,14 +3925,29 @@ impl ControllerApp {
         }
 
         let mut ctx_duplicate = false;
+        let mut ctx_rename = false;
         let mut ctx_close = false;
         let mut ctx_close_others = false;
         let allow_dup = matches!(icon, TabIcon::Terminal);
-        if closable {
+        let allow_rename = matches!(icon, TabIcon::Terminal);
+        if closable && !is_renaming {
+            let copy_text = self
+                .text_select
+                .selected_text_in(tab_rect)
+                .unwrap_or_else(|| label.to_owned());
             body_resp.context_menu(|ui| {
                 ui.set_min_width(150.0);
+                if !copy_text.is_empty() && ui.button("Copy").clicked() {
+                    ui.ctx().copy_text(copy_text.clone());
+                    ui.close_menu();
+                }
+                ui.separator();
                 if allow_dup && ui.button("New tab on node").clicked() {
                     ctx_duplicate = true;
+                    ui.close_menu();
+                }
+                if allow_rename && ui.button("Rename tab").clicked() {
+                    ctx_rename = true;
                     ui.close_menu();
                 }
                 if ui.button("Close tab").clicked() {
@@ -3275,23 +3961,48 @@ impl ControllerApp {
             });
         }
 
-        let body_tip = body_resp.on_hover_text(tooltip);
-        if body_tip.has_focus() && is_terminal {
-            body_tip.surrender_focus();
+        let body_resp = if is_renaming {
+            body_resp
+        } else {
+            body_resp.on_hover_text(tooltip)
+        };
+        if !is_renaming && body_resp.has_focus() && is_terminal {
+            body_resp.surrender_focus();
         }
         let close_clicked = close_resp.as_ref().is_some_and(|r| r.clicked());
-        let middle_clicked = closable && body_tip.middle_clicked();
-        let clicked = body_tip.clicked() && !close_clicked;
+        let close_hovered = close_resp.as_ref().is_some_and(|r| r.hovered());
+        let middle_clicked = !is_renaming && closable && body_resp.middle_clicked();
+        let rename_click_pos = if !is_renaming
+            && allow_rename
+            && !close_clicked
+            && !close_hovered
+            && body_resp.clicked_by(egui::PointerButton::Primary)
+        {
+            Some(
+                body_resp
+                    .interact_pointer_pos()
+                    .or_else(|| ui.input(|i| i.pointer.interact_pos()))
+                    .unwrap_or_else(|| tab_rect.center()),
+            )
+        } else {
+            None
+        };
+        let clicked =
+            !is_renaming && body_resp.clicked() && !close_clicked && rename_click_pos.is_none();
 
         TabWidgetOutcome {
             rect: tab_rect,
             close_rect,
             clicked,
+            rename_click_pos,
             close_clicked,
             middle_clicked,
             ctx_duplicate,
+            ctx_rename,
             ctx_close,
             ctx_close_others,
+            rename_commit,
+            rename_cancel,
         }
     }
 
@@ -3338,43 +4049,84 @@ impl ControllerApp {
                     } else {
                         egui::ScrollArea::vertical()
                             .id_salt("quick-connect-list")
+                            .drag_to_scroll(false)
                             .max_height(240.0)
                             .show(ui, |ui| {
+                                let row_w = ui.available_width();
                                 for node in &online_nodes {
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.label(
-                                            egui::RichText::new(&node.name)
-                                                .color(theme::TEXT_PRIMARY)
-                                                .size(theme::SECONDARY_SIZE)
-                                                .strong(),
+                                    let (row_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(row_w, 32.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    if ui.rect_contains_pointer(row_rect) {
+                                        ui.painter().rect_filled(
+                                            row_rect,
+                                            egui::CornerRadius::same(6),
+                                            theme::BG_HOVER,
                                         );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                let buttons = card_buttons(
-                                                    node.online,
-                                                    node.has_display,
-                                                    node.effective,
-                                                );
-                                                for btn in buttons.into_iter().rev() {
-                                                    if !btn.enabled {
-                                                        continue;
-                                                    }
-                                                    let short = match btn.kind {
-                                                        CardButtonKind::Terminal => "Term",
-                                                        CardButtonKind::ControlDesktop => "Desk",
-                                                        CardButtonKind::ViewDesktop => "View",
-                                                        CardButtonKind::Files => "Files",
-                                                    };
-                                                    if ui.add(theme::secondary_button(short)).clicked()
-                                                    {
-                                                        open_action =
-                                                            Some((node.clone(), btn.kind));
-                                                    }
+                                    }
+                                    let buttons: Vec<_> = card_buttons(
+                                        node.online,
+                                        node.has_display,
+                                        node.effective,
+                                    )
+                                    .into_iter()
+                                    .filter(|b| b.enabled)
+                                    .collect();
+                                    let mut row_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(row_rect.shrink2(egui::vec2(6.0, 0.0)))
+                                            .layout(egui::Layout::left_to_right(
+                                                egui::Align::Center,
+                                            )),
+                                    );
+                                    row_ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                                    let buttons_reserve = (buttons.len() as f32 * 44.0 + 6.0)
+                                        .min(row_rect.width() * 0.65);
+                                    let name_w = (row_ui.available_width() - buttons_reserve)
+                                        .max(60.0);
+                                    row_ui.allocate_ui_with_layout(
+                                        egui::vec2(name_w, 24.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(theme::semibold_text(
+                                                    &node.name,
+                                                    theme::SECONDARY_SIZE,
+                                                    theme::TEXT_PRIMARY,
+                                                ))
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(&node.name);
+                                        },
+                                    );
+                                    row_ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                                            for btn in buttons.into_iter().rev() {
+                                                let short = match btn.kind {
+                                                    CardButtonKind::Terminal => "Term",
+                                                    CardButtonKind::Desktop => "Desk",
+                                                    CardButtonKind::Files => "Files",
+                                                };
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(theme::medium_text(
+                                                            short,
+                                                            11.5,
+                                                            theme::TEXT_BODY,
+                                                        ))
+                                                        .corner_radius(egui::CornerRadius::same(5))
+                                                        .min_size(egui::vec2(38.0, 22.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    open_action = Some((node.clone(), btn.kind));
                                                 }
-                                            },
-                                        );
-                                    });
+                                            }
+                                        },
+                                    );
                                 }
                             });
                     }
@@ -3414,7 +4166,7 @@ impl ControllerApp {
             })
             .response;
 
-        if area_resp.clicked_elsewhere() {
+        if area_resp.clicked_elsewhere() && !self.text_select.is_menu_open() {
             let clicked_menu_btn = self
                 .quick_menu_anchor
                 .is_some_and(|r| ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| r.contains(p))));
@@ -3431,11 +4183,8 @@ impl ControllerApp {
                 CardButtonKind::Files => {
                     self.open_files_tab(&node);
                 }
-                CardButtonKind::ViewDesktop => {
-                    self.open_desktop_tab(&node, false);
-                }
-                CardButtonKind::ControlDesktop => {
-                    self.open_desktop_tab(&node, true);
+                CardButtonKind::Desktop => {
+                    self.open_desktop_tab(&node, node.effective.allows_remote_control());
                 }
             }
         } else if go_machines {
@@ -3471,11 +4220,15 @@ struct TabWidgetOutcome {
     rect: egui::Rect,
     close_rect: Option<egui::Rect>,
     clicked: bool,
+    rename_click_pos: Option<egui::Pos2>,
     close_clicked: bool,
     middle_clicked: bool,
     ctx_duplicate: bool,
+    ctx_rename: bool,
     ctx_close: bool,
     ctx_close_others: bool,
+    rename_commit: bool,
+    rename_cancel: bool,
 }
 
 impl ControllerApp {
@@ -3486,6 +4239,7 @@ impl ControllerApp {
         let top_pad = ((ui.available_height() - 460.0) * 0.35).clamp(16.0, 96.0);
         egui::ScrollArea::vertical()
             .id_salt("login-scroll")
+            .drag_to_scroll(false)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
@@ -3526,25 +4280,26 @@ impl ControllerApp {
                                     ui.spacing_mut().item_spacing.x = theme::SPACE_SM;
                                     ui.set_height(theme::BTN_PRIMARY_H);
                                     let btn_w = 66.0;
-                                    let ppp = ui.ctx().pixels_per_point();
-                                    let vpad = super::field_pad::text_edit_v_margin(
-                                        theme::BTN_PRIMARY_H,
-                                        theme::BODY_SIZE,
-                                        ppp,
-                                    );
-                                    let v = vpad.round().clamp(0.0, 40.0) as i8;
-                                    let edit = egui::TextEdit::singleline(&mut self.password)
-                                        .password(!self.show_password)
-                                        .desired_width(
-                                            (ui.available_width()
-                                                - btn_w
-                                                - theme::SPACE_SM
-                                                - theme::BTN_PAD_X * 2.0)
-                                                .max(80.0),
-                                        )
-                                        .min_size(egui::vec2(0.0, theme::BTN_PRIMARY_H))
-                                        .margin(egui::Margin::symmetric(theme::BTN_PAD_X as i8, v));
-                                    if style_text_edit(ui, edit).lost_focus() && enter_pressed {
+                                    let v = singleline_v_margin(ui, theme::BTN_PRIMARY_H);
+                                    let desired_w = (ui.available_width()
+                                        - btn_w
+                                        - theme::SPACE_SM
+                                        - theme::BTN_PAD_X * 2.0)
+                                        .max(80.0);
+                                    let masked = !self.show_password;
+                                    if style_text_edit(ui, &mut self.password, masked, |pw| {
+                                        egui::TextEdit::singleline(pw)
+                                            .password(masked)
+                                            .desired_width(desired_w)
+                                            .min_size(egui::vec2(0.0, theme::BTN_PRIMARY_H))
+                                            .margin(egui::Margin::symmetric(
+                                                theme::BTN_PAD_X as i8,
+                                                v,
+                                            ))
+                                    })
+                                    .lost_focus()
+                                        && enter_pressed
+                                    {
                                         submit = true;
                                     }
                                     if ui
@@ -3572,14 +4327,27 @@ impl ControllerApp {
                                 }
                                 ui.add_space(theme::SPACE_LG);
                                 let full_w = ui.available_width();
-                                if ui
-                                    .add_sized(
-                                        [full_w, theme::BTN_PRIMARY_H],
-                                        theme::primary_button("Sign in"),
-                                    )
-                                    .clicked()
+                                let sign_in_label = if self.login_submitting {
+                                    "Signing in…"
+                                } else {
+                                    "Sign in"
+                                };
+                                if theme::add_primary_button(
+                                    ui,
+                                    sign_in_label,
+                                    egui::vec2(full_w, theme::BTN_PRIMARY_H),
+                                    !self.login_submitting,
+                                )
+                                .clicked()
                                 {
                                     submit = true;
+                                }
+                                if self.login_submitting {
+                                    ui.add_space(theme::SPACE_XS);
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label(theme::muted_text("Connecting to relay…"));
+                                    });
                                 }
                                 ui.add_space(theme::SPACE_MD);
                                 let advanced = egui::CollapsingHeader::new(theme::muted_text(
@@ -3624,6 +4392,9 @@ impl ControllerApp {
     }
 
     fn submit_login(&mut self) {
+        if self.login_submitting {
+            return;
+        }
         self.error.clear();
         if let Some(problem) = model::login_problem(
             &self.username,
@@ -3635,6 +4406,7 @@ impl ControllerApp {
             self.error = problem;
             return;
         }
+        self.login_submitting = true;
         self.send(Cmd::Login {
             username: self.username.trim().to_string(),
             password: self.password.clone(),
@@ -3671,7 +4443,12 @@ impl ControllerApp {
         let rail = self.rail_visible_for(ui.ctx());
         let clip = ui.clip_rect();
         if self.nodes.is_empty() {
-            let avail = ui.available_size();
+            let empty_h = if self.enroll_open {
+                120.0
+            } else {
+                (ui.available_height() - if rail { 0.0 } else { 48.0 }).max(140.0)
+            };
+            let avail = egui::vec2(ui.available_width(), empty_h);
             let empty = ui.allocate_ui_with_layout(
                 avail,
                 egui::Layout::centered_and_justified(egui::Direction::TopDown),
@@ -3809,6 +4586,7 @@ impl ControllerApp {
         let max_h = ui.available_height();
         let list = egui::ScrollArea::vertical()
             .id_salt("machine-list")
+            .drag_to_scroll(false)
             .auto_shrink([false, true])
             .max_height(max_h)
             .show(ui, |ui| {
@@ -3832,18 +4610,20 @@ impl ControllerApp {
             .filter(|t| t.node_id() == Some(node.id.as_str()))
             .count();
         let hover_id = ui.id().with("machine-row-hover").with(&node.id);
-        let hovered = ui.data(|d| d.get_temp::<bool>(hover_id).unwrap_or(false));
+        let prev_rect = ui.data(|d| d.get_temp::<egui::Rect>(hover_id));
+        let hovered_now = prev_rect.is_some_and(|r| ui.rect_contains_pointer(r));
+        let hover_t = ui
+            .ctx()
+            .animate_bool(hover_id.with("anim"), hovered_now && !selected);
         let fill = if selected {
             theme::BG_HOVER
-        } else if hovered {
-            theme::BG_SURFACE
         } else {
-            theme::BG_PANEL
+            lerp_color(theme::BG_PANEL, theme::BG_SURFACE, hover_t)
         };
         let stroke = if selected {
             egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER)
-        } else if hovered {
-            theme::stroke_border()
+        } else if hover_t > 0.15 {
+            egui::Stroke::new(1.0_f32, lerp_color(theme::BORDER_SUBTLE, theme::BORDER, hover_t))
         } else {
             theme::stroke_border_subtle()
         };
@@ -3939,7 +4719,10 @@ impl ControllerApp {
             &response,
             ui.clip_rect(),
         );
-        ui.data_mut(|d| d.insert_temp(hover_id, response.hovered()));
+        ui.data_mut(|d| d.insert_temp(hover_id, response.rect));
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if response.clicked() {
             self.selected_id = Some(node.id.clone());
         }
@@ -3981,11 +4764,7 @@ impl ControllerApp {
                     let access_lbl = access_summary(&node.access, node.effective);
                     subtle_chip(ui, &access_lbl, theme::TEXT_MUTED);
                     if !self.preview_ui && !self.mock {
-                        let local = model::inspect_local_grant(
-                            &self.config_dir,
-                            &node.id,
-                            self.controller_id.as_deref(),
-                        );
+                        let local = self.cached_local_grant(&node.id);
                         let (grant_text, grant_color, dot_color) = match &local {
                             LocalGrantBadge::Active { summary, .. } => {
                                 (format!("Grant · {summary}"), theme::SUCCESS, theme::SUCCESS)
@@ -4040,6 +4819,11 @@ impl ControllerApp {
                 .collect();
             if !open_node_tabs.is_empty() {
                 ui.add_space(theme::SPACE_SM);
+                let mut kind_totals: HashMap<&'static str, usize> = HashMap::new();
+                for &(_, kind) in &open_node_tabs {
+                    *kind_totals.entry(kind).or_insert(0) += 1;
+                }
+                let mut kind_seen: HashMap<&'static str, usize> = HashMap::new();
                 let mut jump_to: Option<TabId> = None;
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
@@ -4048,18 +4832,31 @@ impl ControllerApp {
                             .color(theme::TEXT_FAINT),
                     );
                     for (tab_id, kind) in open_node_tabs {
-                        let chip = egui::Button::new(
-                            theme::medium_text(
-                                format!("{kind} #{tab_id}"),
-                                theme::BAR_SIZE,
-                                theme::ACCENT_HOVER,
-                            ),
-                        )
+                        let total = kind_totals.get(kind).copied().unwrap_or(1);
+                        let ord = {
+                            let e = kind_seen.entry(kind).or_insert(0);
+                            *e += 1;
+                            *e
+                        };
+                        let chip_label = if total > 1 {
+                            format!("{kind} {ord}")
+                        } else {
+                            kind.to_string()
+                        };
+                        let chip = egui::Button::new(theme::medium_text(
+                            chip_label,
+                            theme::BAR_SIZE,
+                            theme::ACCENT_HOVER,
+                        ))
                         .fill(theme::ACCENT_SOFT)
                         .stroke(egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER))
                         .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
                         .min_size(egui::vec2(0.0, 24.0));
-                        if ui.add(chip).clicked() {
+                        let resp = ui.add(chip);
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
                             jump_to = Some(tab_id);
                         }
                     }
@@ -4173,12 +4970,13 @@ impl ControllerApp {
                             enabled: button.enabled,
                             reason: button.reason,
                         };
-                        let blurb = action_card_blurb(button.kind);
+                        let blurb = action_card_blurb(button.kind, node.effective);
+                        let icon = action_card_icon(button.kind, node.effective);
                         let response = action_card(
                             ui,
                             ("connect-card", node.id.as_str(), button.label),
                             card_w,
-                            button.kind,
+                            icon,
                             button.label,
                             blurb,
                             &action,
@@ -4238,6 +5036,7 @@ impl ControllerApp {
 
         egui::ScrollArea::vertical()
             .id_salt("settings-page")
+            .drag_to_scroll(false)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(innermost_avail(ui));
@@ -4246,7 +5045,9 @@ impl ControllerApp {
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                         ui.add_space(4.0);
                         ui.label(theme::title_text("Settings"));
-                        ui.add_space(theme::SPACE_MD);
+                        ui.add_space(theme::SPACE_SM);
+                        self.paint_auth_banners(ui);
+                        ui.add_space(theme::SPACE_XS);
 
                         // Account & Relay card
                         let panel_resp = theme::card_frame().show(ui, |ui| {
@@ -4325,15 +5126,26 @@ impl ControllerApp {
                             ui.add_space(theme::SPACE_SM);
 
                             // This computer / Start on login
+                            let row_w = ui.available_width();
+                            let text_w = (row_w - 76.0).max(120.0);
                             ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(theme::medium_text(
-                                        "Start on login",
-                                        theme::BODY_SIZE,
-                                        theme::TEXT_PRIMARY,
-                                    ));
-                                    ui.label(theme::muted_text(&self.node_line));
-                                });
+                                ui.set_width(row_w);
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(text_w, 0.0),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.set_max_width(text_w);
+                                        ui.label(theme::medium_text(
+                                            "Start on login",
+                                            theme::BODY_SIZE,
+                                            theme::TEXT_PRIMARY,
+                                        ));
+                                        ui.add(
+                                            egui::Label::new(theme::muted_text(&self.node_line))
+                                                .wrap(),
+                                        );
+                                    },
+                                );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -4364,18 +5176,118 @@ impl ControllerApp {
                                 ui.separator();
                                 ui.add_space(theme::SPACE_SM);
 
+                                // Terminal speculative local echo (rollback network)
+                                ui.label(theme::medium_text(
+                                    "Terminal local echo (rollback)",
+                                    theme::BODY_SIZE,
+                                    theme::TEXT_PRIMARY,
+                                ));
+                                ui.add(
+                                    egui::Label::new(theme::muted_text(
+                                        "Shows typed characters immediately and replaces them when the real remote echo arrives. Auto stays off on password prompts, no-echo modes, and full-screen apps.",
+                                    ))
+                                    .wrap(),
+                                );
+                                ui.add_space(theme::SPACE_XS);
+                                ui.horizontal_wrapped(|ui| {
+                                    for mode in [
+                                        super::term_local_echo::LocalEchoMode::Auto,
+                                        super::term_local_echo::LocalEchoMode::Off,
+                                        super::term_local_echo::LocalEchoMode::Aggressive,
+                                    ] {
+                                        let active = self.prefs.local_echo_mode == mode;
+                                        if segmented_pill_button(ui, mode.label(), active).clicked()
+                                            && !active
+                                        {
+                                            self.prefs.local_echo_mode = mode;
+                                            for tab in &mut self.tabs {
+                                                if let Tab::Terminal(t) = tab {
+                                                    t.emulator.set_local_echo_mode(mode);
+                                                }
+                                            }
+                                            save_controller_prefs(&self.config_dir, &self.prefs);
+                                        }
+                                    }
+                                });
+
+                                ui.add_space(theme::SPACE_SM);
+                                ui.separator();
+                                ui.add_space(theme::SPACE_SM);
+
+                                // Default Desktop FPS
+                                let current_fps = if self.prefs.desktop_fps > 0 {
+                                    self.prefs.desktop_fps
+                                } else {
+                                    self.max_fps
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2((row_w - 150.0).max(120.0), 0.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.label(theme::medium_text(
+                                                "Default Desktop frame rate",
+                                                theme::BODY_SIZE,
+                                                theme::TEXT_PRIMARY,
+                                            ));
+                                            ui.add(
+                                                egui::Label::new(theme::muted_text(
+                                                    "Target frame rate for newly opened desktop sessions.",
+                                                ))
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            for fps in [60u32, 30] {
+                                                let active = current_fps == fps;
+                                                if segmented_pill_button(
+                                                    ui,
+                                                    &format!("{fps} fps"),
+                                                    active,
+                                                )
+                                                .clicked()
+                                                    && !active
+                                                {
+                                                    self.prefs.desktop_fps = fps;
+                                                    self.max_fps = fps;
+                                                    save_controller_prefs(
+                                                        &self.config_dir,
+                                                        &self.prefs,
+                                                    );
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
+
+                                ui.add_space(theme::SPACE_SM);
+                                ui.separator();
+                                ui.add_space(theme::SPACE_SM);
+
                                 // Terminal OSC 52
                                 ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(theme::medium_text(
-                                            "Terminal OSC 52 clipboard",
-                                            theme::BODY_SIZE,
-                                            theme::TEXT_PRIMARY,
-                                        ));
-                                        ui.label(theme::muted_text(
-                                            "Allow remote programs to copy up to 64 KiB via OSC 52.",
-                                        ));
-                                    });
+                                    ui.set_width(row_w);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(text_w, 0.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_max_width(text_w);
+                                            ui.label(theme::medium_text(
+                                                "Terminal OSC 52 clipboard",
+                                                theme::BODY_SIZE,
+                                                theme::TEXT_PRIMARY,
+                                            ));
+                                            ui.add(
+                                                egui::Label::new(theme::muted_text(
+                                                    "Allow remote programs to copy up to 64 KiB via OSC 52.",
+                                                ))
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -4411,16 +5323,25 @@ impl ControllerApp {
 
                                 // Desktop clipboard sync
                                 ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        ui.label(theme::medium_text(
-                                            "Desktop clipboard auto-sync",
-                                            theme::BODY_SIZE,
-                                            theme::TEXT_PRIMARY,
-                                        ));
-                                        ui.label(theme::muted_text(
-                                            "Sync new copies automatically during control sessions.",
-                                        ));
-                                    });
+                                    ui.set_width(row_w);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(text_w, 0.0),
+                                        egui::Layout::top_down(egui::Align::Min),
+                                        |ui| {
+                                            ui.set_max_width(text_w);
+                                            ui.label(theme::medium_text(
+                                                "Desktop clipboard auto-sync",
+                                                theme::BODY_SIZE,
+                                                theme::TEXT_PRIMARY,
+                                            ));
+                                            ui.add(
+                                                egui::Label::new(theme::muted_text(
+                                                    "Sync new copies automatically during control sessions.",
+                                                ))
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -4554,32 +5475,42 @@ impl ControllerApp {
             CardButtonKind::Files => {
                 self.open_files_tab(node);
             }
-            CardButtonKind::ViewDesktop => {
-                self.open_desktop_tab(node, false);
-            }
-            CardButtonKind::ControlDesktop => {
-                self.open_desktop_tab(node, true);
+            CardButtonKind::Desktop => {
+                self.open_desktop_tab(node, node.effective.allows_remote_control());
             }
         }
     }
 
     fn restoring(&mut self, ui: &mut egui::Ui) {
         let avail = ui.available_size();
+        let mut switch_account = false;
         ui.allocate_ui_with_layout(
             avail,
             egui::Layout::centered_and_justified(egui::Direction::TopDown),
             |ui| {
                 ui.vertical_centered(|ui| {
+                    ui.set_max_width(420.0);
                     ui.spinner();
                     ui.add_space(theme::SPACE_SM);
                     ui.label(theme::title_text("Restoring session…"));
                     ui.add_space(theme::SPACE_SM);
-                    ui.label(theme::muted_text(
-                        "You stay signed in when a saved session is still valid. The sign-in form appears only if it is not.",
-                    ));
+                    ui.add(
+                        egui::Label::new(theme::muted_text(
+                            "You stay signed in when a saved session is still valid. The sign-in form appears only if it is not.",
+                        ))
+                        .wrap(),
+                    );
+                    ui.add_space(theme::SPACE_MD);
+                    if ui.add(theme::secondary_button("Switch account")).clicked() {
+                        switch_account = true;
+                    }
                 });
             },
         );
+        if switch_account {
+            let ctx = ui.ctx().clone();
+            self.reset_to_login(Some(&ctx), None);
+        }
     }
 
     fn machine_rail(&mut self, ui: &mut egui::Ui) {
@@ -4666,9 +5597,11 @@ impl ControllerApp {
                     }
                 });
             labeled(ui, "Minutes", &mut self.enroll_minutes, false);
-            let create = ui.add_enabled(
+            let create = theme::add_primary_button(
+                ui,
+                "Create install command",
+                egui::vec2(0.0, theme::BTN_PRIMARY_H),
                 !self.preview_ui,
-                theme::primary_button("Create install command"),
             );
             if self.preview_ui {
                 self.debug_layout.note_visible(
@@ -4710,16 +5643,17 @@ impl ControllerApp {
                     }
                 });
                 let active_cmd = match self.enroll_tab {
-                    EnrollTab::Unix => &mut self.enroll_out,
-                    EnrollTab::PowerShell => &mut self.enroll_out_ps,
+                    EnrollTab::Unix => &self.enroll_out,
+                    EnrollTab::PowerShell => &self.enroll_out_ps,
                 };
                 ui.label(theme::muted_text("Install command"));
-                ui.add(
-                    egui::TextEdit::multiline(active_cmd)
+                super::text_select::show_readonly_text_edit(ui, active_cmd.as_str(), |cmd| {
+                    egui::TextEdit::multiline(cmd)
+                        .interactive(true)
                         .desired_width(f32::INFINITY)
                         .desired_rows(4)
-                        .font(egui::TextStyle::Monospace),
-                );
+                        .font(egui::TextStyle::Monospace)
+                });
                 let to_copy = active_cmd.clone();
                 ui.horizontal(|ui| {
                     if ui.add(theme::secondary_button("Copy command")).clicked() {
@@ -4772,10 +5706,17 @@ impl ControllerApp {
     }
 
     fn grant_panel(&mut self, ui: &mut egui::Ui, node: &NodeInfo) {
-        egui::CollapsingHeader::new("Grant & identity")
-            .id_salt(("grant-panel", node.id.as_str()))
-            .default_open(false)
-            .show(ui, |ui| {
+        let local_node_matches = self
+            .cached_local_node_id()
+            .is_some_and(|hex| hex.eq_ignore_ascii_case(&node.id));
+        let grant_header = egui::CollapsingHeader::new(theme::medium_text(
+            "Grant & identity",
+            theme::SECONDARY_SIZE,
+            theme::TEXT_MUTED,
+        ))
+        .id_salt(("grant-panel", node.id.as_str()))
+        .default_open(false)
+        .show(ui, |ui| {
                 let ctrl_hex = self.controller_id.clone().unwrap_or_default();
                 if !ctrl_hex.is_empty() {
                     let fp = agentlink_core::grant_offer::sha256_ssh_fingerprint(&ctrl_hex)
@@ -4819,10 +5760,6 @@ impl ControllerApp {
                     });
                     // Local self-node or operator-issuer issuance when `grant-issuer.json`
                     // exists locally and matches this node.
-                    let local_node_matches =
-                        agentlink_core::grant_request::node_public_hex(&self.data_dir)
-                            .ok()
-                            .is_some_and(|hex| hex.eq_ignore_ascii_case(&node.id));
                     if local_node_matches
                         && ui
                             .add(theme::secondary_button("Issue local grant (this machine)"))
@@ -4836,6 +5773,7 @@ impl ControllerApp {
                         .and_then(|grant| agentlink_core::grant::save_grant(&self.config_dir, &grant))
                         {
                             Ok(_) => {
+                                self.grant_badge_cache.remove(&node.id);
                                 self.notice = format!("Issued and saved local grant for {}.", node.name);
                                 self.error.clear();
                             }
@@ -4844,14 +5782,22 @@ impl ControllerApp {
                     }
                 }
                 ui.add_space(theme::SPACE_XS);
-                ui.label(theme::muted_text(
-                    "Paste a SignedGrant JSON (to authorize this controller) or a GrantOffer code (to record a request on a local node):",
-                ));
                 ui.add(
-                    egui::TextEdit::multiline(&mut self.grant_paste_input)
-                        .desired_width(f32::INFINITY)
-                        .desired_rows(3)
-                        .font(egui::TextStyle::Monospace),
+                    egui::Label::new(theme::muted_text(
+                        "Paste a SignedGrant JSON (to authorize this controller) or a GrantOffer code (to record a request on a local node):",
+                    ))
+                    .wrap(),
+                );
+                super::text_select::show_editable_text_edit(
+                    ui,
+                    &mut self.grant_paste_input,
+                    false,
+                    |txt| {
+                        egui::TextEdit::multiline(txt)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3)
+                            .font(egui::TextStyle::Monospace)
+                    },
                 );
                 if ui
                     .add(theme::secondary_button("Import grant / paste offer"))
@@ -4877,6 +5823,7 @@ impl ControllerApp {
                                     agentlink_core::grant::save_grant(&self.config_dir, &grant)
                                 }) {
                                     Ok(_) => {
+                                        self.grant_badge_cache.remove(&node.id);
                                         self.grant_paste_input.clear();
                                         self.error.clear();
                                         self.notice = format!("Imported signed grant for {}.", node.name);
@@ -4922,6 +5869,13 @@ impl ControllerApp {
                     }
                 }
             });
+        paint_and_note_focus_ring(
+            &mut self.debug_layout,
+            ui,
+            "grant_panel",
+            &grant_header.header_response,
+            ui.clip_rect(),
+        );
     }
 
     fn terminal_target_node(&self, id: &str, name: &str) -> NodeInfo {
@@ -4952,7 +5906,7 @@ impl ControllerApp {
         let mut do_close = false;
         let mut dismiss_font = false;
         let mut send_gen_resize: Option<(u64, u16, u16)> = None;
-        let mut send_gen_write: Option<(u64, Vec<u8>)> = None;
+        let mut send_gen_write: Option<(u64, Vec<u8>, Option<u64>)> = None;
         let ctx = ui.ctx().clone();
         let clip = ui.clip_rect();
         let mut page_rect: Option<egui::Rect> = None;
@@ -5033,11 +5987,52 @@ impl ControllerApp {
                 t.notice = format!("Terminal copied {chars} chars to clipboard (OSC 52).");
             }
             if !output.writes.is_empty() {
-                send_gen_write = Some((t.gen, output.writes));
+                send_gen_write = Some((t.gen, output.writes, output.input_seq));
+            }
+            // Subtle non-interactive rollback/RTT telemetry pill in bottom-right corner
+            // when RTT is noticeable or predictions are actively on screen.
+            if t.alive && t.open.is_none() {
+                let echo = t.emulator.local_echo();
+                let rtt_ms = echo.rtt_ms();
+                let predicting = echo.has_painted_overlay();
+                if predicting || rtt_ms.is_some_and(|ms| ms >= 50) {
+                    let pill_text = match (rtt_ms, echo.echo_ready()) {
+                        (Some(ms), true) => format!("{ms} ms · Echo"),
+                        (Some(ms), false) => format!("{ms} ms"),
+                        (None, true) => "Echo".to_string(),
+                        (None, false) => String::new(),
+                    };
+                    if !pill_text.is_empty() {
+                        let pane = shown.response.rect;
+                        let painter = ui.painter_at(pane);
+                        let galley = painter.layout_no_wrap(
+                            pill_text,
+                            egui::FontId::monospace(10.5),
+                            theme::TEXT_MUTED,
+                        );
+                        let pad = egui::vec2(7.0, 3.0);
+                        let sz = galley.size() + pad * 2.0;
+                        let pos = egui::pos2(pane.max.x - sz.x - 14.0, pane.max.y - sz.y - 6.0);
+                        let rect = egui::Rect::from_min_size(pos, sz);
+                        painter.rect_filled(
+                            rect,
+                            egui::CornerRadius::same(5),
+                            theme::OVERLAY_STRONG,
+                        );
+                        painter.rect_stroke(
+                            rect,
+                            egui::CornerRadius::same(5),
+                            theme::stroke_border_subtle(),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.galley(rect.min + pad, galley, theme::TEXT_MUTED);
+                    }
+                }
             }
         }
         if let Some(rect) = page_rect {
             self.debug_layout.set_page_visible(rect, clip);
+            self.text_select.exclude_terminal(rect);
         }
 
         if dismiss_font {
@@ -5050,8 +6045,12 @@ impl ControllerApp {
             if let Some((gen, rows, cols)) = send_gen_resize {
                 self.send(Cmd::PtyResizeGen { gen, rows, cols });
             }
-            if let Some((gen, data)) = send_gen_write {
-                self.send(Cmd::PtyWriteGen { gen, data });
+            if let Some((gen, data, input_seq)) = send_gen_write {
+                self.send(Cmd::PtyWriteGen {
+                    gen,
+                    data,
+                    input_seq,
+                });
             }
         }
         if do_restart {
@@ -5066,6 +6065,9 @@ impl ControllerApp {
         match nav {
             PendingFileNav::OpenFile { node, path, size } => {
                 if !preview {
+                    if let Some(f) = self.files_by_id_mut(tab_id) {
+                        f.loading = true;
+                    }
                     self.send(Cmd::Read {
                         session: tab_id,
                         node,
@@ -5170,10 +6172,14 @@ impl ControllerApp {
             _ => None,
         }) {
             // Slim top bar: title + nav + on-demand action toggles (`DESK-02`).
+            let toolbar_vpad = singleline_v_margin(ui, theme::BTN_TOOLBAR_H);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                 ui.label(theme::section_text(node_name.clone()));
                 subtle_chip(ui, "Files", theme::TEXT_MUTED);
+                if f.loading {
+                    ui.spinner();
+                }
                 if ui.add(theme::secondary_button("Up")).clicked() {
                     let path = model::parent_path(&f.dir);
                     pending_nav = Some(PendingFileNav::OpenDir {
@@ -5190,11 +6196,13 @@ impl ControllerApp {
                     });
                 }
                 let path_w = (ui.available_width() - 280.0).clamp(120.0, 360.0);
-                let path_edit = ui.add(
-                    egui::TextEdit::singleline(&mut f.path_input)
+                let path_edit = style_text_edit(ui, &mut f.path_input, false, |s| {
+                    egui::TextEdit::singleline(s)
                         .font(egui::TextStyle::Monospace)
-                        .desired_width(path_w),
-                );
+                        .desired_width(path_w)
+                        .min_size(egui::vec2(0.0, theme::BTN_TOOLBAR_H))
+                        .margin(egui::Margin::symmetric(8, toolbar_vpad))
+                });
                 let go_enter =
                     path_edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if go_enter || ui.add(theme::secondary_button("Go")).clicked() {
@@ -5270,20 +6278,29 @@ impl ControllerApp {
                     ui.horizontal_wrapped(|ui| match f.tool_mode {
                         FilesToolMode::NewFolder => {
                             ui.label(theme::muted_text("New folder"));
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut f.folder_name)
+                            let edit = style_text_edit(ui, &mut f.folder_name, false, |s| {
+                                egui::TextEdit::singleline(s)
                                     .hint_text("folder-name")
-                                    .desired_width(200.0),
-                            );
+                                    .desired_width(200.0)
+                                    .min_size(egui::vec2(0.0, theme::BTN_TOOLBAR_H))
+                                    .margin(egui::Margin::symmetric(8, toolbar_vpad))
+                            });
                             let enter =
                                 edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if (enter || ui.add(theme::primary_button("Create")).clicked())
+                            let create_btn = theme::add_primary_button(
+                                ui,
+                                "Create",
+                                egui::vec2(0.0, theme::BTN_TOOLBAR_H),
+                                !f.folder_name.trim().is_empty() && !preview,
+                            );
+                            if (enter || create_btn.clicked())
                                 && !f.folder_name.trim().is_empty()
                                 && !preview
                             {
                                 let path = model::child_path(&f.dir, f.folder_name.trim());
                                 f.folder_name.clear();
                                 f.tool_mode = FilesToolMode::None;
+                                f.loading = true;
                                 cmds.push(Cmd::Mkdir {
                                     session: tab_id,
                                     node: node_id.clone(),
@@ -5296,14 +6313,22 @@ impl ControllerApp {
                         }
                         FilesToolMode::NewFile => {
                             ui.label(theme::muted_text("New file"));
-                            let edit = ui.add(
-                                egui::TextEdit::singleline(&mut f.new_file_name)
+                            let edit = style_text_edit(ui, &mut f.new_file_name, false, |s| {
+                                egui::TextEdit::singleline(s)
                                     .hint_text("notes.txt")
-                                    .desired_width(200.0),
-                            );
+                                    .desired_width(200.0)
+                                    .min_size(egui::vec2(0.0, theme::BTN_TOOLBAR_H))
+                                    .margin(egui::Margin::symmetric(8, toolbar_vpad))
+                            });
                             let enter =
                                 edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if (enter || ui.add(theme::primary_button("Create")).clicked())
+                            let create_btn = theme::add_primary_button(
+                                ui,
+                                "Create",
+                                egui::vec2(0.0, theme::BTN_TOOLBAR_H),
+                                !f.new_file_name.trim().is_empty(),
+                            );
+                            if (enter || create_btn.clicked())
                                 && !f.new_file_name.trim().is_empty()
                             {
                                 let path = model::child_path(&f.dir, f.new_file_name.trim());
@@ -5317,12 +6342,20 @@ impl ControllerApp {
                         }
                         FilesToolMode::Upload => {
                             ui.label(theme::muted_text("Upload local file"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut f.upload_local)
+                            style_text_edit(ui, &mut f.upload_local, false, |s| {
+                                egui::TextEdit::singleline(s)
                                     .hint_text("/path/to/file (or drag & drop onto window)")
-                                    .desired_width(260.0),
-                            );
-                            if ui.add(theme::primary_button("Upload")).clicked()
+                                    .desired_width(260.0)
+                                    .min_size(egui::vec2(0.0, theme::BTN_TOOLBAR_H))
+                                    .margin(egui::Margin::symmetric(8, toolbar_vpad))
+                            });
+                            if theme::add_primary_button(
+                                ui,
+                                "Upload",
+                                egui::vec2(0.0, theme::BTN_TOOLBAR_H),
+                                !f.upload_local.trim().is_empty() && !preview,
+                            )
+                            .clicked()
                                 && !f.upload_local.trim().is_empty()
                                 && !preview
                             {
@@ -5332,6 +6365,7 @@ impl ControllerApp {
                                         let remote_path = model::child_path(&f.dir, fname);
                                         f.upload_local.clear();
                                         f.tool_mode = FilesToolMode::None;
+                                        f.loading = true;
                                         cmds.push(Cmd::Upload {
                                             session: tab_id,
                                             node: node_id.clone(),
@@ -5361,6 +6395,8 @@ impl ControllerApp {
                 } else {
                     '/'
                 };
+                let sep_str = if sep == '\\' { "\\" } else { "/" };
+                let is_abs_unix = cur.starts_with('/');
                 let parts: Vec<&str> = cur
                     .split(sep)
                     .filter(|p| !p.is_empty() && *p != ".")
@@ -5368,26 +6404,35 @@ impl ControllerApp {
                 if !parts.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
-                        if ui.small_button(".").clicked() {
+                        let (root_lbl, root_target) = if is_abs_unix {
+                            ("/", "/".to_string())
+                        } else {
+                            (".", ".".to_string())
+                        };
+                        if ui.small_button(root_lbl).clicked() {
                             pending_nav = Some(PendingFileNav::OpenDir {
                                 node: node_id.clone(),
-                                path: ".".into(),
+                                path: root_target,
                             });
                         }
-                        let mut acc = if cur.starts_with(sep) {
-                            sep.to_string()
+                        let mut acc = if is_abs_unix {
+                            "/".to_string()
                         } else {
                             String::new()
                         };
                         for (idx, part) in parts.iter().enumerate() {
-                            ui.label(theme::muted_text("/"));
-                            if idx > 0 || (!acc.is_empty() && !acc.ends_with(sep)) {
-                                if !acc.ends_with(sep) && !acc.is_empty() {
-                                    acc.push(sep);
-                                }
+                            if !(is_abs_unix && idx == 0) {
+                                ui.label(theme::muted_text(sep_str));
+                            }
+                            if !acc.is_empty() && !acc.ends_with(sep) {
+                                acc.push(sep);
                             }
                             acc.push_str(part);
-                            let target = acc.clone();
+                            let target = if sep == '\\' && acc.ends_with(':') {
+                                format!("{acc}\\")
+                            } else {
+                                acc.clone()
+                            };
                             if ui.small_button(*part).clicked() {
                                 pending_nav = Some(PendingFileNav::OpenDir {
                                     node: node_id.clone(),
@@ -5399,11 +6444,13 @@ impl ControllerApp {
                 }
             }
 
+            let modal_open = f.pending_delete.is_some() || f.pending_nav.is_some();
             let has_editor = f.editor.is_some();
+            let footer_reserve = if can_read { 40.0 } else { 8.0 };
             let list_h = if has_editor {
-                (ui.available_height() * 0.34).clamp(110.0, 240.0)
+                ((ui.available_height() - footer_reserve) * 0.34).clamp(110.0, 240.0)
             } else {
-                (ui.available_height() - 60.0).max(160.0)
+                (ui.available_height() - footer_reserve - 16.0).max(160.0)
             };
             let list_frame = egui::Frame::new()
                 .fill(theme::BG_PAGE)
@@ -5411,171 +6458,214 @@ impl ControllerApp {
                 .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
                 .inner_margin(egui::Margin::symmetric(8, 6))
                 .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("files-list-scroll", tab_id))
-                        .max_height(list_h)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            let avail_w = ui.available_width();
-                            ui.set_width(avail_w);
-                            if f.loading && f.entries.is_empty() {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(4.0);
-                                    ui.spinner();
-                                    ui.label(theme::muted_text("Loading files…"));
-                                });
-                            } else if f.entries.is_empty() && f.error.is_empty() {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(4.0);
-                                    ui.label(theme::muted_text("This folder is empty."));
-                                });
-                            }
-                            let mut entries = f.entries.clone();
-                            entries.sort_by(|left, right| {
-                                right
-                                    .is_dir
-                                    .cmp(&left.is_dir)
-                                    .then_with(|| left.name.cmp(&right.name))
-                            });
-                            for entry in entries {
-                                let row_h = 30.0;
-                                let (row_rect, _) = ui.allocate_exact_size(
-                                    egui::vec2(avail_w, row_h),
-                                    egui::Sense::hover(),
-                                );
-                                let row_hovered = ui.rect_contains_pointer(row_rect);
-                                if row_hovered {
-                                    ui.painter().rect_filled(
-                                        row_rect,
-                                        egui::CornerRadius::same(6),
-                                        theme::BG_SURFACE,
+                    let row_h = 30.0_f32;
+                    let total_rows = f.entries.len();
+                    if total_rows == 0 {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("files-list-scroll", tab_id))
+                            .drag_to_scroll(false)
+                            .max_height(list_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if f.loading {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(4.0);
+                                        ui.spinner();
+                                        ui.label(theme::muted_text("Loading files…"));
+                                    });
+                                } else if f.error.is_empty() {
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(4.0);
+                                        ui.label(theme::muted_text("This folder is empty."));
+                                    });
+                                }
+                            })
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .id_salt(("files-list-scroll", tab_id))
+                            .drag_to_scroll(false)
+                            .max_height(list_h)
+                            .auto_shrink([false, true])
+                            .show_rows(ui, row_h, total_rows, |ui, row_range| {
+                                let avail_w = ui.available_width();
+                                ui.set_width(avail_w);
+                                for idx in row_range {
+                                    let entry = &f.entries[idx];
+                                    let (row_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(avail_w, row_h),
+                                        egui::Sense::hover(),
                                     );
-                                }
-                                let mut row_ui = ui.new_child(
-                                    egui::UiBuilder::new()
-                                        .max_rect(row_rect.shrink2(egui::vec2(8.0, 0.0)))
-                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                                );
-                                row_ui.spacing_mut().item_spacing = egui::vec2(8.0, 0.0);
-                                let display_name = if entry.is_dir {
-                                    format!("{}/", entry.name)
-                                } else {
-                                    entry.name.clone()
-                                };
-                                let name_col = if entry.is_dir {
-                                    theme::ACCENT_HOVER
-                                } else {
-                                    theme::TEXT_PRIMARY
-                                };
-                                let open_resp = row_ui.add(
-                                    egui::Button::new(theme::medium_text(
-                                        &display_name,
-                                        theme::SECONDARY_SIZE,
-                                        name_col,
-                                    ))
-                                    .fill(egui::Color32::TRANSPARENT)
-                                    .stroke(egui::Stroke::NONE)
-                                    .min_size(egui::vec2(0.0, 26.0)),
-                                );
-                                if open_resp.clicked() {
-                                    let path = model::child_path(&f.dir, &entry.name);
-                                    if entry.is_dir {
-                                        pending_nav = Some(PendingFileNav::OpenDir {
-                                            node: node_id.clone(),
-                                            path,
-                                        });
-                                    } else {
-                                        pending_nav = Some(PendingFileNav::OpenFile {
-                                            node: node_id.clone(),
-                                            path,
-                                            size: Some(entry.size),
-                                        });
+                                    let row_hovered =
+                                        !modal_open && ui.rect_contains_pointer(row_rect);
+                                    if row_hovered {
+                                        ui.painter().rect_filled(
+                                            row_rect,
+                                            egui::CornerRadius::same(6),
+                                            theme::BG_SURFACE,
+                                        );
                                     }
-                                }
-                                row_ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
-                                        if can_write
-                                            && ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new("Delete")
-                                                            .size(11.5)
-                                                            .color(theme::DANGER),
-                                                    )
-                                                    .fill(egui::Color32::TRANSPARENT)
-                                                    .stroke(egui::Stroke::NONE)
-                                                    .min_size(egui::vec2(0.0, 24.0)),
-                                                )
-                                                .clicked()
-                                        {
-                                            let path = model::child_path(&f.dir, &entry.name);
-                                            f.pending_delete = Some(path);
+                                    let mut row_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(row_rect.shrink2(egui::vec2(8.0, 0.0)))
+                                            .layout(egui::Layout::left_to_right(
+                                                egui::Align::Center,
+                                            )),
+                                    );
+                                    row_ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+
+                                    // Reserve right-side metadata/actions width so long filenames
+                                    // truncate cleanly instead of colliding with size/Download/Delete.
+                                    let right_reserve = if entry.is_dir {
+                                        if can_write { 64.0 } else { 8.0 }
+                                    } else {
+                                        let mut r = 68.0; // size label
+                                        if can_read {
+                                            r += 74.0; // Download
                                         }
-                                        if !entry.is_dir
-                                            && can_read
-                                            && ui
-                                                .add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new("Download")
-                                                            .size(11.5)
-                                                            .color(theme::TEXT_MUTED),
-                                                    )
-                                                    .fill(egui::Color32::TRANSPARENT)
-                                                    .stroke(egui::Stroke::NONE)
-                                                    .min_size(egui::vec2(0.0, 24.0)),
-                                                )
-                                                .clicked()
-                                            && !preview
-                                        {
-                                            let remote_path = model::child_path(&f.dir, &entry.name);
-                                            let dir = download_dir_str.trim();
-                                            let local_dir = if dir.is_empty() {
-                                                std::path::PathBuf::from(".")
-                                            } else {
-                                                std::path::PathBuf::from(dir)
-                                            };
-                                            let local_path = local_dir.join(&entry.name);
-                                            cmds.push(Cmd::Download {
-                                                session: tab_id,
+                                        if can_write {
+                                            r += 56.0; // Delete
+                                        }
+                                        r
+                                    };
+                                    let name_budget =
+                                        (row_ui.available_width() - right_reserve).max(80.0);
+
+                                    // Crisp folder/file glyph
+                                    let (icon_rect, _) = row_ui.allocate_exact_size(
+                                        egui::vec2(14.0, 14.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    if entry.is_dir {
+                                        tabs::paint_tab_icon(
+                                            row_ui.painter(),
+                                            icon_rect,
+                                            TabIcon::Files,
+                                            theme::ACCENT_HOVER,
+                                        );
+                                    } else {
+                                        paint_file_doc_glyph(
+                                            row_ui.painter(),
+                                            icon_rect,
+                                            theme::TEXT_MUTED,
+                                        );
+                                    }
+
+                                    let display_name = if entry.is_dir {
+                                        format!("{}/", entry.name)
+                                    } else {
+                                        entry.name.clone()
+                                    };
+                                    let name_col = if entry.is_dir {
+                                        theme::ACCENT_HOVER
+                                    } else {
+                                        theme::TEXT_PRIMARY
+                                    };
+                                    let label_w = (name_budget - 20.0).max(56.0);
+                                    let open_resp = row_ui
+                                        .allocate_ui_with_layout(
+                                            egui::vec2(label_w, 26.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                let resp = ui.add(
+                                                    egui::Label::new(theme::medium_text(
+                                                        &display_name,
+                                                        theme::SECONDARY_SIZE,
+                                                        name_col,
+                                                    ))
+                                                    .truncate()
+                                                    .sense(egui::Sense::click()),
+                                                );
+                                                if resp.hovered() && !modal_open {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                resp.on_hover_text(&entry.name)
+                                            },
+                                        )
+                                        .inner;
+                                    if open_resp.clicked() && !modal_open {
+                                        let path = model::child_path(&f.dir, &entry.name);
+                                        if entry.is_dir {
+                                            pending_nav = Some(PendingFileNav::OpenDir {
                                                 node: node_id.clone(),
-                                                remote_path,
-                                                local_path,
+                                                path,
+                                            });
+                                        } else {
+                                            pending_nav = Some(PendingFileNav::OpenFile {
+                                                node: node_id.clone(),
+                                                path,
+                                                size: Some(entry.size),
                                             });
                                         }
-                                        if !entry.is_dir {
-                                            ui.label(theme::mono_bar_text(format_bytes(
-                                                entry.size,
-                                            )));
-                                        }
-                                    },
-                                );
-                            }
-                        })
-                });
-            let mut page = visible_rect(list_frame.inner.inner_rect, clip);
-            if can_read {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new("Downloads:")
-                            .size(theme::BAR_SIZE)
-                            .color(theme::TEXT_FAINT),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(download_dir_str)
-                            .font(egui::TextStyle::Monospace)
-                            .desired_width(200.0),
-                    );
-                    if can_write {
-                        ui.label(
-                            egui::RichText::new("Drop files anywhere to upload")
-                                .size(theme::BAR_SIZE)
-                                .color(theme::TEXT_FAINT),
-                        );
+                                    }
+                                    row_ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
+                                            if can_write
+                                                && ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("Delete")
+                                                                .size(11.5)
+                                                                .color(theme::DANGER),
+                                                        )
+                                                        .fill(egui::Color32::TRANSPARENT)
+                                                        .stroke(egui::Stroke::NONE)
+                                                        .min_size(egui::vec2(0.0, 24.0)),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                let path = model::child_path(&f.dir, &entry.name);
+                                                f.pending_delete = Some(path);
+                                            }
+                                            if !entry.is_dir
+                                                && can_read
+                                                && ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("Download")
+                                                                .size(11.5)
+                                                                .color(theme::TEXT_MUTED),
+                                                        )
+                                                        .fill(egui::Color32::TRANSPARENT)
+                                                        .stroke(egui::Stroke::NONE)
+                                                        .min_size(egui::vec2(0.0, 24.0)),
+                                                    )
+                                                    .clicked()
+                                                && !preview
+                                            {
+                                                let remote_path =
+                                                    model::child_path(&f.dir, &entry.name);
+                                                let dir = download_dir_str.trim();
+                                                let local_dir = if dir.is_empty() {
+                                                    std::path::PathBuf::from(".")
+                                                } else {
+                                                    std::path::PathBuf::from(dir)
+                                                };
+                                                let local_path = local_dir.join(&entry.name);
+                                                f.loading = true;
+                                                cmds.push(Cmd::Download {
+                                                    session: tab_id,
+                                                    node: node_id.clone(),
+                                                    remote_path,
+                                                    local_path,
+                                                });
+                                            }
+                                            if !entry.is_dir {
+                                                ui.label(theme::mono_bar_text(format_bytes(
+                                                    entry.size,
+                                                )));
+                                            }
+                                        },
+                                    );
+                                }
+                            })
                     }
                 });
-            }
+            let mut page = visible_rect(list_frame.inner.inner_rect, clip);
 
             // Scrollable multiline editor with sticky Save / Download / Close bar (`DESK-02`).
             if let Some(editor) = &mut f.editor {
@@ -5584,22 +6674,37 @@ impl ControllerApp {
                 let header = if ro {
                     format!("{} (read-only)", editor.path)
                 } else if dirty {
-                    format!("{} (unsaved changes)", editor.path)
+                    format!("{} • unsaved", editor.path)
                 } else {
                     editor.path.clone()
                 };
+                let ctrl_s_save = can_write
+                    && !ro
+                    && !preview
+                    && !modal_open
+                    && (dirty || editor.saved_text.is_empty())
+                    && ui.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::S));
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(header).strong().color(theme::TEXT_PRIMARY));
+                    ui.label(theme::semibold_text(
+                        header,
+                        theme::SECONDARY_SIZE,
+                        theme::TEXT_PRIMARY,
+                    ));
                     if can_write && !ro {
-                        if ui
-                            .add_enabled(
-                                dirty || editor.saved_text.is_empty(),
-                                theme::primary_button("Save"),
+                        let save_enabled = dirty || editor.saved_text.is_empty();
+                        if (ctrl_s_save
+                            || theme::add_primary_button(
+                                ui,
+                                "Save",
+                                egui::vec2(0.0, theme::BTN_TOOLBAR_H),
+                                save_enabled,
                             )
-                            .clicked()
+                            .on_hover_text("Save file (Ctrl+S)")
+                            .clicked())
                             && !preview
                         {
+                            f.loading = true;
                             cmds.push(Cmd::Write {
                                 session: tab_id,
                                 node: node_id.clone(),
@@ -5624,6 +6729,7 @@ impl ControllerApp {
                         } else {
                             std::path::PathBuf::from(dir)
                         };
+                        f.loading = true;
                         cmds.push(Cmd::Download {
                             session: tab_id,
                             node: node_id.clone(),
@@ -5638,42 +6744,101 @@ impl ControllerApp {
                 if let Some(reason) = &editor.read_only_reason {
                     banner(ui, reason, true);
                 }
-                let editor_h = ui.available_height().max(120.0);
+                let editor_h = (ui.available_height() - footer_reserve).max(120.0);
                 let scroll = egui::ScrollArea::vertical()
                     .id_salt(("file-editor-scroll", tab_id))
+                    .drag_to_scroll(false)
                     .max_height(editor_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let edit = ui.add(
-                            egui::TextEdit::multiline(&mut editor.text)
-                                .interactive(!ro && can_write)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(12)
-                                .font(egui::TextStyle::Monospace),
-                        );
+                        let edit = if !ro && can_write {
+                            super::text_select::show_editable_text_edit(
+                                ui,
+                                &mut editor.text,
+                                false,
+                                |txt| {
+                                    egui::TextEdit::multiline(txt)
+                                        .interactive(true)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(12)
+                                        .font(egui::TextStyle::Monospace)
+                                },
+                            )
+                            .response
+                        } else {
+                            // Keep read-only previews interactive on an immutable `&str`
+                            // buffer so text stays mouse-selectable and right-click copyable
+                            // while preventing any edits.
+                            super::text_select::show_readonly_text_edit(
+                                ui,
+                                editor.text.as_str(),
+                                |txt| {
+                                    egui::TextEdit::multiline(txt)
+                                        .interactive(true)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(12)
+                                        .font(egui::TextStyle::Monospace)
+                                },
+                            )
+                            .response
+                        };
                         self.debug_layout
                             .note_visible("editor", edit.rect, ui.clip_rect());
                         edit
                     });
                 page = page.union(visible_rect(scroll.inner_rect, clip));
             }
+            if can_read {
+                ui.add_space(theme::SPACE_XS);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Downloads:")
+                            .size(theme::BAR_SIZE)
+                            .color(theme::TEXT_FAINT),
+                    );
+                    style_text_edit(ui, download_dir_str, false, |s| {
+                        egui::TextEdit::singleline(s)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(220.0)
+                            .min_size(egui::vec2(0.0, theme::BTN_TOOLBAR_H))
+                            .margin(egui::Margin::symmetric(8, toolbar_vpad))
+                    });
+                    if can_write {
+                        ui.label(
+                            egui::RichText::new("Drop files anywhere to upload")
+                                .size(theme::BAR_SIZE)
+                                .color(theme::TEXT_FAINT),
+                        );
+                    }
+                });
+            }
             self.debug_layout.page_rect = rect_xywh(page);
 
             // Delete confirmation modal (`DESK-02`).
             if let Some(del_path) = f.pending_delete.clone() {
+                paint_modal_scrim(&ctx, ("files-delete-scrim", tab_id));
+                let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                 let mut open = true;
                 let mut confirm = false;
-                let mut cancel = false;
+                let mut cancel = esc;
                 egui::Window::new("Confirm delete")
+                    .id(egui::Id::new(("files-delete-modal", tab_id)))
+                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                     .collapsible(false)
                     .resizable(false)
                     .open(&mut open)
                     .show(&ctx, |ui| {
-                        ui.label(format!("Permanently delete `{del_path}`?"));
+                        ui.set_min_width(300.0);
+                        ui.add(
+                            egui::Label::new(theme::body_text(format!(
+                                "Permanently delete `{del_path}`?"
+                            )))
+                            .wrap(),
+                        );
                         ui.label(theme::muted_text("This cannot be undone."));
-                        ui.add_space(theme::SPACE_SM);
-                        ui.horizontal(|ui| {
-                            if ui.add(theme::primary_button("Delete permanently")).clicked() {
+                        ui.add_space(theme::SPACE_MD);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::add_danger_button(ui, "Delete permanently").clicked() {
                                 confirm = true;
                             }
                             if ui.add(theme::secondary_button("Cancel")).clicked() {
@@ -5684,6 +6849,7 @@ impl ControllerApp {
                 if confirm {
                     f.pending_delete = None;
                     f.clear_editor_if_deleted(&del_path);
+                    f.loading = !preview;
                     del_confirmed = Some(del_path);
                 } else if cancel || !open {
                     f.pending_delete = None;
@@ -5692,18 +6858,25 @@ impl ControllerApp {
 
             // Unsaved-changes guard modal (`DESK-02`).
             if let Some(nav) = f.pending_nav.clone() {
+                paint_modal_scrim(&ctx, ("files-unsaved-scrim", tab_id));
+                let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
                 let mut open = true;
                 let mut discard = false;
-                let mut cancel = false;
+                let mut cancel = esc;
                 egui::Window::new("Unsaved changes")
+                    .id(egui::Id::new(("files-unsaved-modal", tab_id)))
+                    .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
                     .collapsible(false)
                     .resizable(false)
                     .open(&mut open)
                     .show(&ctx, |ui| {
-                        ui.label("You have unsaved edits in the open file.");
-                        ui.add_space(theme::SPACE_SM);
-                        ui.horizontal(|ui| {
-                            if ui.add(theme::primary_button("Discard changes")).clicked() {
+                        ui.set_min_width(300.0);
+                        ui.label(theme::body_text(
+                            "You have unsaved edits in the open file.",
+                        ));
+                        ui.add_space(theme::SPACE_MD);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if theme::add_danger_button(ui, "Discard changes").clicked() {
                                 discard = true;
                             }
                             if ui.add(theme::secondary_button("Keep editing")).clicked() {
@@ -6005,14 +7178,19 @@ impl ControllerApp {
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_max_width(left_budget);
+                    ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                     ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_XS, 0.0);
                     ui.spacing_mut().button_padding = egui::vec2(theme::SPACE_SM, 0.0);
 
-                    ui.label(
-                        egui::RichText::new(name)
-                            .color(theme::TEXT_PRIMARY)
-                            .size(theme::SECONDARY_SIZE),
-                    );
+                    ui.add(
+                        egui::Label::new(theme::medium_text(
+                            name,
+                            theme::SECONDARY_SIZE,
+                            theme::TEXT_PRIMARY,
+                        ))
+                        .truncate(),
+                    )
+                    .on_hover_text(name);
                     status_dot(ui, phase.dot(), tip);
 
                     if density != BarDensity::Minimal {
@@ -6065,21 +7243,11 @@ impl ControllerApp {
                                 ui.label(theme::mono_bar_text(res.clone()));
                             }
                             if let Some(stats) = stats.as_ref() {
-                                let stats_btn = ui.add(
-                                    egui::Button::new(theme::mono_bar_text(stats.clone()))
-                                        .fill(if d.stats_open {
-                                            theme::BG_HOVER
-                                        } else {
-                                            theme::BG_PANEL
-                                        })
-                                        .stroke(egui::Stroke::NONE)
-                                        .corner_radius(egui::CornerRadius::same(
-                                            theme::RADIUS_CONTROL,
-                                        ))
-                                        .min_size(egui::vec2(
-                                            theme::ICON_BTN,
-                                            theme::BTN_TOOLBAR_H,
-                                        )),
+                                let stats_btn = theme::add_toolbar_button(
+                                    ui,
+                                    stats.clone(),
+                                    d.stats_open,
+                                    true,
                                 );
                                 debug_layout.note_item("stats", stats_btn.rect);
                                 if stats_btn.on_hover_text("Session stats").clicked() {
@@ -6094,21 +7262,11 @@ impl ControllerApp {
                                 d.hud.fps,
                                 d.hud.latency_ms,
                             ) {
-                                let stats_btn = ui.add(
-                                    egui::Button::new(theme::mono_bar_text(merged))
-                                        .fill(if d.stats_open {
-                                            theme::BG_HOVER
-                                        } else {
-                                            theme::BG_PANEL
-                                        })
-                                        .stroke(egui::Stroke::NONE)
-                                        .corner_radius(egui::CornerRadius::same(
-                                            theme::RADIUS_CONTROL,
-                                        ))
-                                        .min_size(egui::vec2(
-                                            theme::ICON_BTN,
-                                            theme::BTN_TOOLBAR_H,
-                                        )),
+                                let stats_btn = theme::add_toolbar_button(
+                                    ui,
+                                    merged,
+                                    d.stats_open,
+                                    true,
                                 );
                                 debug_layout.note_item("stats", stats_btn.rect);
                                 if stats_btn.on_hover_text("Session stats").clicked() {
@@ -6184,11 +7342,13 @@ impl ControllerApp {
                     } else {
                         "Auto-sync clipboard is OFF (toggle in Zoom/Stream menu). Click to send current local text now."
                     };
-                    let clip_btn = ui.add_enabled(
+                    let clip_btn = theme::add_toolbar_button(
+                        ui,
+                        clip_l,
+                        *allow_clipboard_sync,
                         control,
-                        theme::icon_button(clip_l, *allow_clipboard_sync),
-                    );
-                    let clip_btn = clip_btn.on_hover_text(clip_tip);
+                    )
+                    .on_hover_text(clip_tip);
                     debug_layout.note_item("clipboard", clip_btn.rect);
                     if clip_btn.clicked() {
                         paste = true;
@@ -6198,14 +7358,15 @@ impl ControllerApp {
                     } else {
                         "Capture keyboard for the remote session"
                     };
-                    let key = ui.add_enabled(
-                        control,
-                        theme::icon_button(key_l, d.capture_keys).stroke(if d.capture_keys {
-                            egui::Stroke::new(1.0_f32, theme::SUCCESS)
-                        } else {
-                            egui::Stroke::NONE
-                        }),
-                    );
+                    let key = ui
+                        .scope(|ui| {
+                            if d.capture_keys {
+                                ui.visuals_mut().widgets.inactive.bg_stroke =
+                                    egui::Stroke::new(1.0_f32, theme::SUCCESS);
+                            }
+                            theme::add_toolbar_button(ui, key_l, d.capture_keys, control)
+                        })
+                        .inner;
                     debug_layout.note_item("keyboard", key.rect);
                     if d.capture_keys {
                         let rect = key.rect;
@@ -6225,116 +7386,146 @@ impl ControllerApp {
                     if fs_btn.clicked() {
                         toggle_fs = true;
                     }
-                    match density {
-                        BarDensity::Full => {
-                            let zoom_btn = chrome_bar_button(
+                    if density != BarDensity::Minimal {
+                        let zoom_popup = ui.make_persistent_id(("desk-zoom-popup", tab_id));
+                        let zoom_open = ui.memory(|mem| mem.is_popup_open(zoom_popup));
+                        let zoom_btn = if density == BarDensity::Full {
+                            chrome_bar_button(
                                 ui,
                                 &zoom_label,
                                 "Zoom, stream scale/quality, mode & clipboard sync",
-                                false,
-                            );
-                            let zoom_popup = ui.make_persistent_id(("desk-zoom-popup", tab_id));
-                            if zoom_btn.clicked() {
-                                ui.memory_mut(|mem| mem.toggle_popup(zoom_popup));
-                            }
-                            egui::popup::popup_below_widget(
-                                ui,
-                                zoom_popup,
-                                &zoom_btn,
-                                egui::popup::PopupCloseBehavior::CloseOnClickOutside,
-                                |ui| {
-                                    theme::panel_frame().show(ui, |ui| {
-                                        ui.set_min_width(220.0);
-                                        ui.label(theme::muted_text("Zoom"));
-                                        let slider = ui.add(
-                                            egui::Slider::new(&mut d.zoom, 0.25..=4.0)
-                                                .show_value(true)
-                                                .min_decimals(2)
-                                                .max_decimals(2),
-                                        );
-                                        if slider.changed() {
-                                            d.fit = false;
-                                        }
-                                        ui.separator();
-                                        ui.label(theme::muted_text("Stream scale"));
-                                        ui.horizontal_wrapped(|ui| {
-                                            for mode in [
-                                                DeskScaleMode::Auto,
-                                                DeskScaleMode::Native100,
-                                                DeskScaleMode::Scale75,
-                                                DeskScaleMode::Scale50,
-                                            ] {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut d.scale_mode,
-                                                        mode,
-                                                        mode.label(),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    restart = true;
-                                                }
-                                            }
-                                        });
-                                        ui.label(theme::muted_text("Quality / FPS"));
-                                        ui.horizontal_wrapped(|ui| {
-                                            for (lbl, q) in [
-                                                ("Low", 30u32),
-                                                ("Med", 55),
-                                                ("High", 75),
-                                                ("Ultra", 90),
-                                            ] {
-                                                if ui
-                                                    .selectable_value(&mut d.quality, q, lbl)
-                                                    .changed()
-                                                {
-                                                    restart = true;
-                                                }
-                                            }
-                                        });
-                                        ui.horizontal_wrapped(|ui| {
-                                            for fps in [15u32, 30, 60] {
-                                                if ui
-                                                    .selectable_value(
-                                                        &mut d.max_fps,
-                                                        fps,
-                                                        format!("{fps} fps"),
-                                                    )
-                                                    .changed()
-                                                {
-                                                    restart = true;
-                                                }
-                                            }
-                                        });
-                                        ui.separator();
-                                        if can_control_policy {
-                                            let mode_lbl = if control {
-                                                "Switch to View only"
-                                            } else {
-                                                "Switch to Control"
-                                            };
-                                            if ui.add(theme::secondary_button(mode_lbl)).clicked() {
-                                                toggle_mode = true;
-                                            }
-                                        }
-                                        if control {
-                                            let mut sync_on = *allow_clipboard_sync;
+                                zoom_open,
+                            )
+                        } else {
+                            // Compact / Icons: slim clickable zoom chip so stream quality,
+                            // FPS, scale, and clipboard sync stay reachable at 1080px and narrower.
+                            ui.scope(|ui| {
+                                ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
+                                let w = &mut ui.visuals_mut().widgets;
+                                w.inactive.weak_bg_fill = if zoom_open {
+                                    theme::ACCENT_SOFT
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                };
+                                w.inactive.bg_stroke = if zoom_open {
+                                    egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER)
+                                } else {
+                                    egui::Stroke::NONE
+                                };
+                                w.hovered.weak_bg_fill = theme::BG_HOVER;
+                                let resp = ui.add(
+                                    egui::Button::new(theme::mono_bar_text(zoom_label.clone()))
+                                        .corner_radius(egui::CornerRadius::same(
+                                            theme::RADIUS_CONTROL,
+                                        ))
+                                        .min_size(egui::vec2(0.0, theme::BTN_TOOLBAR_H)),
+                                );
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                resp.on_hover_text(
+                                    "Zoom, stream scale/quality, mode & clipboard sync",
+                                )
+                            })
+                            .inner
+                        };
+                        debug_layout.note_item("zoom", zoom_btn.rect);
+                        if zoom_btn.clicked() {
+                            ui.memory_mut(|mem| mem.toggle_popup(zoom_popup));
+                        }
+                        egui::popup::popup_below_widget(
+                            ui,
+                            zoom_popup,
+                            &zoom_btn,
+                            egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+                            |ui| {
+                                theme::panel_frame().show(ui, |ui| {
+                                    ui.set_min_width(232.0);
+                                    ui.label(theme::muted_text("Zoom"));
+                                    let slider = ui.add(
+                                        egui::Slider::new(&mut d.zoom, 0.25..=8.0)
+                                            .show_value(true)
+                                            .min_decimals(2)
+                                            .max_decimals(2),
+                                    );
+                                    if slider.changed() {
+                                        d.fit = false;
+                                    }
+                                    ui.separator();
+                                    ui.label(theme::muted_text("Stream scale"));
+                                    ui.horizontal_wrapped(|ui| {
+                                        for mode in [
+                                            DeskScaleMode::Auto,
+                                            DeskScaleMode::Native100,
+                                            DeskScaleMode::Scale75,
+                                            DeskScaleMode::Scale50,
+                                        ] {
                                             if ui
-                                                .checkbox(&mut sync_on, "Auto-sync clipboard")
+                                                .selectable_value(
+                                                    &mut d.scale_mode,
+                                                    mode,
+                                                    mode.label(),
+                                                )
                                                 .changed()
                                             {
-                                                *allow_clipboard_sync = sync_on;
-                                                clip_sync_changed = Some(sync_on);
+                                                restart = true;
                                             }
                                         }
                                     });
-                                },
-                            );
-                        }
-                        BarDensity::Compact | BarDensity::Icons => {
-                            ui.label(theme::mono_bar_text(zoom_label.clone()));
-                        }
-                        BarDensity::Minimal => {}
+                                    ui.label(theme::muted_text("Quality / FPS"));
+                                    ui.horizontal_wrapped(|ui| {
+                                        for (lbl, q) in [
+                                            ("Low", 30u32),
+                                            ("Med", 55),
+                                            ("High", 75),
+                                            ("Ultra", 90),
+                                        ] {
+                                            if ui
+                                                .selectable_value(&mut d.quality, q, lbl)
+                                                .changed()
+                                            {
+                                                restart = true;
+                                            }
+                                        }
+                                    });
+                                    ui.horizontal_wrapped(|ui| {
+                                        for fps in [15u32, 30, 60] {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut d.max_fps,
+                                                    fps,
+                                                    format!("{fps} fps"),
+                                                )
+                                                .changed()
+                                            {
+                                                restart = true;
+                                            }
+                                        }
+                                    });
+                                    ui.separator();
+                                    if can_control_policy {
+                                        let mode_lbl = if control {
+                                            "Switch to View only"
+                                        } else {
+                                            "Switch to Control"
+                                        };
+                                        if ui.add(theme::secondary_button(mode_lbl)).clicked() {
+                                            toggle_mode = true;
+                                        }
+                                    }
+                                    if control {
+                                        let mut sync_on = *allow_clipboard_sync;
+                                        if ui
+                                            .checkbox(&mut sync_on, "Auto-sync clipboard")
+                                            .changed()
+                                        {
+                                            *allow_clipboard_sync = sync_on;
+                                            clip_sync_changed = Some(sync_on);
+                                        }
+                                    }
+                                });
+                            },
+                        );
                     }
                     let one_btn = chrome_bar_button(ui, "1:1", "Native pixel scale", false);
                     if one_btn.clicked() {
@@ -6450,6 +7641,7 @@ impl ControllerApp {
         let tx = &self.tx;
         let shared = &self.shared;
         let debug_layout = &mut self.debug_layout;
+        let text_select = &mut self.text_select;
         let Some(d) = self.tabs.iter_mut().find_map(|t| match t {
             Tab::Desktop(d) if d.id == tab_id => Some(d),
             _ => None,
@@ -6540,8 +7732,9 @@ impl ControllerApp {
             }
         }
 
-        // Pre-compute capture hint pill rect so clicking the pill consumes the
-        // primary click before `desktop_input()` rather than clicking remotely (`DESK-12`).
+        // Pre-compute capture hint pill rect at an unobtrusive bottom-center
+        // position so it never obscures the middle of the remote screen, while
+        // clicking the pill still captures keyboard before `desktop_input()`.
         let pill_info = if !control || !d.capture_keys {
             let painter = ui.painter_at(pane_rect);
             let label = if !control || d.input_blocked {
@@ -6549,18 +7742,60 @@ impl ControllerApp {
             } else {
                 "Click to capture keyboard · Ctrl+Alt+Shift or Keys releases"
             };
-            let galley = painter.layout_no_wrap(
+            let max_text_w = (pane_rect.width() - 48.0).max(140.0);
+            let galley = painter.layout(
                 label.to_string(),
-                egui::FontId::proportional(theme::SECONDARY_SIZE),
+                egui::FontId::proportional(theme::BAR_SIZE),
                 theme::TEXT_BODY,
+                max_text_w,
             );
-            let pad = egui::vec2(theme::SPACE_MD, theme::SPACE_SM);
+            let pad = egui::vec2(theme::SPACE_MD, 6.0);
             let size = galley.size() + pad * 2.0;
-            let rect = egui::Rect::from_center_size(pane_rect.center(), size);
+            let center_y = (pane_rect.max.y - size.y * 0.5 - 14.0).max(pane_rect.center().y);
+            let rect = egui::Rect::from_center_size(egui::pos2(pane_rect.center().x, center_y), size);
             Some((rect, pad, galley))
         } else {
             None
         };
+
+        // Block remote input click-through whenever pointer interacts with a floating
+        // overlay (Stats popover, Send window, Zoom popup, Quick Connect menu).
+        // Collect pointer positions first so we NEVER call `ctx.layer_id_at` inside
+        // `ctx.input(...)` (re-entering the egui context lock would deadlock!).
+        let canvas_layer_order = ui.layer_id().order;
+        let stats_guard_rect = if d.stats_open {
+            Some(desktop_stats_popover_rect(pane_rect))
+        } else {
+            None
+        };
+        let pointer_positions: Vec<egui::Pos2> = ui.ctx().input(|input| {
+            let mut positions = Vec::with_capacity(4);
+            if let Some(pos) = input.pointer.interact_pos() {
+                positions.push(pos);
+            }
+            if let Some(pos) = input.pointer.hover_pos() {
+                positions.push(pos);
+            }
+            for ev in &input.events {
+                match ev {
+                    egui::Event::PointerButton { pos, .. } | egui::Event::PointerMoved(pos) => {
+                        positions.push(*pos);
+                    }
+                    _ => {}
+                }
+            }
+            positions
+        });
+        let pointer_on_overlay = pointer_positions.into_iter().any(|pos| {
+            stats_guard_rect.is_some_and(|r| r.contains(pos))
+                || ui
+                    .ctx()
+                    .layer_id_at(pos)
+                    .is_some_and(|l| l.order > canvas_layer_order)
+        });
+        if pointer_on_overlay {
+            consumed_local_pointer = true;
+        }
 
         if control && !d.input_blocked && !d.capture_keys {
             if let Some((pill_rect, _, _)) = &pill_info {
@@ -6578,20 +7813,21 @@ impl ControllerApp {
                 });
                 if primary_on_pill {
                     consumed_local_pointer = true;
-                    let pressed_on_pill = ui.ctx().input(|input| {
-                        input.events.iter().any(|ev| {
-                            matches!(
-                                ev,
-                                egui::Event::PointerButton {
-                                    pos,
-                                    button: egui::PointerButton::Primary,
-                                    pressed: true,
-                                    ..
-                                } if pill_rect.contains(*pos)
-                            )
-                        })
+                    let clicked_on_pill = ui.ctx().input(|input| {
+                        !input.pointer.is_decidedly_dragging()
+                            && input.events.iter().any(|ev| {
+                                matches!(
+                                    ev,
+                                    egui::Event::PointerButton {
+                                        pos,
+                                        button: egui::PointerButton::Primary,
+                                        pressed: false,
+                                        ..
+                                    } if pill_rect.contains(*pos)
+                                )
+                            })
                     });
-                    if pressed_on_pill {
+                    if clicked_on_pill {
                         d.capture_keys = true;
                     }
                 }
@@ -6674,6 +7910,11 @@ impl ControllerApp {
         // letterboxed rect that can extend under the toolbar when zoomed.
         let clip = ui.clip_rect();
         let visible = content.intersect(response.rect).intersect(clip);
+        if control && !d.input_blocked {
+            text_select.exclude_remote_desktop(visible);
+        } else {
+            text_select.allow_text_drag_over_widget(response.id);
+        }
         let over_image = ui.ctx().input(|i| {
             i.pointer
                 .interact_pos()
@@ -6757,7 +7998,9 @@ impl ControllerApp {
             if !consumed_local_pointer && !ungrabbed_now {
                 Self::desktop_input_on(d, tx, shared, target_os, ui, &response, content);
             }
-            Self::apply_negotiated_cursor_on(d, shared, ui, over_image, content, src_w, src_h);
+            if !pointer_on_overlay {
+                Self::apply_negotiated_cursor_on(d, shared, ui, over_image, content, src_w, src_h);
+            }
             if !d.capture_keys
                 && !consumed_local_pointer
                 && !ungrabbed_now
@@ -6766,29 +8009,42 @@ impl ControllerApp {
                 d.capture_keys = true;
             }
         } else if control {
-            if over_image {
+            if over_image && !pointer_on_overlay {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
             }
         } else {
             // View-only: leave the platform cursor alone (no overlay).
-            if over_image {
+            if over_image && !pointer_on_overlay {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
             }
         }
 
-        // View-only: quiet centered pill. Control without capture: click hint pill.
+        // View-only: quiet bottom pill. Control without capture: bottom click-hint pill.
+        // Render in a Foreground Area so text stays selectable & right-click copyable
+        // without the desktop canvas context menu or remote input intercepting it.
         if !control || !d.capture_keys {
             if let Some((rect, pad, galley)) = pill_info {
-                let painter = ui.painter_at(pane_rect);
-                let fill = egui::Color32::from_rgba_unmultiplied(0x19, 0x1a, 0x1b, 217);
-                painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS_CONTROL), fill);
-                painter.rect_stroke(
-                    rect,
-                    egui::CornerRadius::same(theme::RADIUS_CONTROL),
-                    theme::stroke_border_subtle(),
-                    egui::StrokeKind::Inside,
-                );
-                painter.galley(rect.min + pad, galley, theme::TEXT_BODY);
+                egui::Area::new(egui::Id::new(("desktop-hint-pill", tab_id)))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(rect.min)
+                    .interactable(true)
+                    .show(ui.ctx(), |ui| {
+                        let (pill_rect, _) =
+                            ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+                        let painter = ui.painter();
+                        painter.rect_filled(
+                            pill_rect,
+                            egui::CornerRadius::same(theme::RADIUS_CONTROL),
+                            theme::OVERLAY_STRONG,
+                        );
+                        painter.rect_stroke(
+                            pill_rect,
+                            egui::CornerRadius::same(theme::RADIUS_CONTROL),
+                            theme::stroke_border_subtle(),
+                            egui::StrokeKind::Inside,
+                        );
+                        painter.galley(pill_rect.min + pad, galley, theme::TEXT_BODY);
+                    });
             }
         }
         let _ = preview_ui;
@@ -6819,58 +8075,96 @@ impl ControllerApp {
         else {
             return;
         };
-        let size = egui::vec2(280.0, 256.0);
-        let origin = egui::pos2(
-            (pane_rect.center().x - size.x / 2.0).max(pane_rect.left() + theme::SPACE_SM),
-            pane_rect.top() + theme::SPACE_MD,
-        );
-        let rect = egui::Rect::from_min_size(origin, size);
+        let rect = desktop_stats_popover_rect(pane_rect);
         let encoder = encoder_label(&kind, &encoder_name, hardware);
-        let mut close = false;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            theme::panel_frame().show(ui, |ui| {
-                ui.set_min_width(size.x - 20.0);
-                ui.horizontal(|ui| {
-                    ui.label(theme::section_text("Session stats"));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(theme::secondary_button("Close")).clicked() {
-                            close = true;
-                        }
+        let mut close = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
+        egui::Area::new(egui::Id::new(("desktop-stats-popover", tab_id)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .show(ui.ctx(), |ui| {
+                theme::panel_frame().show(ui, |ui| {
+                    ui.set_min_width((rect.width() - 24.0).max(200.0));
+                    ui.set_max_width((rect.width() - 24.0).max(200.0));
+                    ui.horizontal(|ui| {
+                        ui.label(theme::section_text("Session stats"));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(theme::secondary_button("Close")).clicked() {
+                                close = true;
+                            }
+                        });
                     });
+                    ui.add_space(theme::SPACE_XS);
+                    let path_clean = if path.is_empty() {
+                        "unknown".to_string()
+                    } else {
+                        path
+                    };
+                    let path_line = format!("{kind} · {path_clean}");
+                    let hint = if path_note.is_empty() {
+                        super::model::connection_path_hint(&kind, &path_clean).to_string()
+                    } else {
+                        path_note
+                    };
+                    let handshake_clean = if handshake.is_empty() {
+                        "idle".to_string()
+                    } else {
+                        handshake
+                    };
+                    let rate_line = super::chrome::session_stats_rate_line(&kind, fps);
+                    let (rate_k, rate_v) = rate_line
+                        .split_once("  ")
+                        .unwrap_or(("rate", rate_line.as_str()));
+                    let br_line = super::chrome::session_stats_bitrate_line(&kind, bitrate);
+                    let (br_k, br_v) = br_line
+                        .split_once("  ")
+                        .unwrap_or(("bitrate", br_line.as_str()));
+                    let lat_line = super::chrome::session_stats_latency_line(&kind, latency);
+                    let (lat_k, lat_v) = lat_line
+                        .split_once("  ")
+                        .unwrap_or(("latency", lat_line.as_str()));
+                    let dropped_s = dropped.to_string();
+                    let res_s = format!("{width}×{height}");
+                    egui::Grid::new(("desk-stats-grid", tab_id))
+                        .num_columns(2)
+                        .spacing([theme::SPACE_MD, 4.0])
+                        .show(ui, |ui| {
+                            for (k, v) in [
+                                ("path", path_line.as_str()),
+                                ("handshake", handshake_clean.as_str()),
+                                (rate_k, rate_v),
+                                (br_k, br_v),
+                                (lat_k, lat_v),
+                                ("encoder", encoder),
+                                ("dropped", dropped_s.as_str()),
+                                ("resolution", res_s.as_str()),
+                            ] {
+                                ui.label(
+                                    egui::RichText::new(k)
+                                        .size(theme::BAR_SIZE)
+                                        .color(theme::TEXT_FAINT),
+                                );
+                                ui.label(
+                                    egui::RichText::new(v)
+                                        .size(theme::BAR_SIZE)
+                                        .monospace()
+                                        .color(theme::TEXT_PRIMARY),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                    if !hint.is_empty() {
+                        ui.add_space(theme::SPACE_XS);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(hint)
+                                    .size(11.5)
+                                    .color(theme::TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                    }
                 });
-                ui.add_space(theme::SPACE_XS);
-                let path = if path.is_empty() {
-                    "unknown".to_string()
-                } else {
-                    path
-                };
-                let path_line = format!("{kind} · {path}");
-                let hint = if path_note.is_empty() {
-                    super::model::connection_path_hint(&kind, &path).to_string()
-                } else {
-                    path_note
-                };
-                let handshake = if handshake.is_empty() {
-                    "idle".to_string()
-                } else {
-                    handshake
-                };
-                let lines = [
-                    format!("path  {path_line}"),
-                    format!("handshake  {handshake}"),
-                    super::chrome::session_stats_rate_line(&kind, fps),
-                    super::chrome::session_stats_bitrate_line(&kind, bitrate),
-                    super::chrome::session_stats_latency_line(&kind, latency),
-                    format!("encoder  {encoder}"),
-                    format!("dropped  {dropped}"),
-                    format!("resolution  {width}×{height}"),
-                    hint,
-                ];
-                for line in lines {
-                    ui.label(theme::mono_bar_text(line));
-                }
             });
-        });
         if close {
             if let Some(d) = self.desktop_by_id_mut(tab_id) {
                 d.stats_open = false;
@@ -6955,15 +8249,21 @@ impl ControllerApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(pane_rect), |ui| {
             ui.centered_and_justified(|ui| {
                 ui.vertical_centered(|ui| {
+                    ui.set_max_width(360.0);
                     ui.spinner();
                     ui.add_space(theme::SPACE_SM);
-                    ui.label(
-                        egui::RichText::new(title)
-                            .size(theme::SECTION_SIZE)
-                            .color(theme::TEXT_PRIMARY)
-                            .strong(),
+                    ui.label(theme::semibold_text(
+                        title,
+                        theme::SECTION_SIZE,
+                        theme::TEXT_PRIMARY,
+                    ));
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::Label::new(theme::muted_text(
+                            "Negotiating the remote desktop session…",
+                        ))
+                        .wrap(),
                     );
-                    ui.label(theme::muted_text("Negotiating the remote desktop session…"));
                 });
             });
         });
@@ -6997,44 +8297,73 @@ impl ControllerApp {
         };
         let mut reconnect = false;
         let mut close_tab = false;
+        let card_w = (pane_rect.width() - 48.0).clamp(240.0, 380.0);
         ui.scope_builder(egui::UiBuilder::new().max_rect(pane_rect), |ui| {
             ui.centered_and_justified(|ui| {
-                ui.vertical_centered(|ui| {
-                    let (resp, painter) = ui.allocate_painter(
-                        egui::vec2(theme::SPACE_LG, theme::SPACE_LG),
-                        egui::Sense::hover(),
-                    );
-                    painter.circle_filled(resp.rect.center(), theme::STATUS_DOT, theme::DANGER);
-                    ui.add_space(theme::SPACE_SM);
-                    ui.label(
-                        egui::RichText::new(title)
-                            .size(theme::SECTION_SIZE)
-                            .color(theme::TEXT_PRIMARY)
-                            .strong(),
-                    );
-                    if !reason.is_empty() {
-                        ui.label(theme::muted_text(reason));
-                    }
-                    ui.add_space(theme::SPACE_MD);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_SM, 0.0);
-                        if ui
-                            .add_sized([96.0, theme::BTN_PRIMARY_H], theme::primary_button("Retry"))
-                            .clicked()
-                        {
-                            reconnect = true;
-                        }
-                        if ui
-                            .add_sized(
-                                [96.0, theme::BTN_PRIMARY_H],
-                                theme::secondary_button("Close tab"),
-                            )
-                            .clicked()
-                        {
-                            close_tab = true;
-                        }
+                egui::Frame::new()
+                    .fill(theme::BG_PANEL)
+                    .stroke(theme::stroke_border())
+                    .shadow(theme::popup_shadow())
+                    .inner_margin(egui::Margin::same(24))
+                    .corner_radius(egui::CornerRadius::same(theme::RADIUS_PANEL))
+                    .show(ui, |ui| {
+                        ui.set_width((card_w - 48.0).max(200.0));
+                        ui.vertical_centered(|ui| {
+                            let (resp, painter) = ui.allocate_painter(
+                                egui::vec2(theme::SPACE_LG, theme::SPACE_LG),
+                                egui::Sense::hover(),
+                            );
+                            painter.circle_filled(
+                                resp.rect.center(),
+                                theme::STATUS_DOT,
+                                if failed {
+                                    theme::DANGER
+                                } else {
+                                    theme::TEXT_MUTED
+                                },
+                            );
+                            ui.add_space(theme::SPACE_SM);
+                            ui.label(theme::semibold_text(
+                                title,
+                                theme::SECTION_SIZE,
+                                theme::TEXT_PRIMARY,
+                            ));
+                            if !reason.is_empty() {
+                                ui.add_space(4.0);
+                                ui.add(egui::Label::new(theme::muted_text(reason)).wrap());
+                            }
+                            ui.add_space(theme::SPACE_LG);
+                            let btn_row_w = 200.0_f32.min(ui.available_width());
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(btn_row_w, theme::BTN_PRIMARY_H),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing =
+                                        egui::vec2(theme::SPACE_SM, 0.0);
+                                    let each_w = ((btn_row_w - theme::SPACE_SM) * 0.5).max(80.0);
+                                    if theme::add_primary_button(
+                                        ui,
+                                        "Retry",
+                                        egui::vec2(each_w, theme::BTN_PRIMARY_H),
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        reconnect = true;
+                                    }
+                                    if ui
+                                        .add_sized(
+                                            [each_w, theme::BTN_PRIMARY_H],
+                                            theme::secondary_button("Close tab"),
+                                        )
+                                        .clicked()
+                                    {
+                                        close_tab = true;
+                                    }
+                                },
+                            );
+                        });
                     });
-                });
             });
         });
         if reconnect {
@@ -7064,58 +8393,75 @@ impl ControllerApp {
         } else {
             ""
         };
-        let galley1 = painter.layout_no_wrap(
+        let max_text_w = (pane_rect.width() - 48.0).clamp(120.0, 320.0);
+        let galley1 = painter.layout(
             line1.to_string(),
-            egui::FontId::proportional(theme::BAR_SIZE),
-            theme::TEXT_BODY,
+            egui::FontId::new(theme::BAR_SIZE, theme::font_medium()),
+            theme::WARN,
+            max_text_w,
         );
-        let width = galley1.size().x.max(if line2.is_empty() {
-            0.0
+        let galley2 = if line2.is_empty() {
+            None
         } else {
-            painter
-                .layout_no_wrap(
-                    line2.to_string(),
-                    egui::FontId::proportional(theme::BAR_SIZE),
-                    theme::TEXT_MUTED,
-                )
-                .size()
-                .x
-        }) + theme::SPACE_LG;
-        let height = if line2.is_empty() {
-            theme::BTN_TOOLBAR_H
-        } else {
-            44.0
-        };
-        let rect = egui::Rect::from_min_size(
-            egui::pos2(anchor.x - width, anchor.y),
-            egui::vec2(width, height),
-        );
-        painter.rect_filled(
-            rect,
-            egui::CornerRadius::same(theme::RADIUS_CONTROL),
-            theme::OVERLAY_STRONG,
-        );
-        painter.text(
-            rect.left_top() + egui::vec2(theme::SPACE_SM, 6.0),
-            egui::Align2::LEFT_TOP,
-            line1,
-            egui::FontId::proportional(theme::BAR_SIZE),
-            theme::TEXT_BODY,
-        );
-        if !line2.is_empty() {
-            painter.text(
-                rect.left_top() + egui::vec2(theme::SPACE_SM, 22.0),
-                egui::Align2::LEFT_TOP,
-                line2,
+            Some(painter.layout(
+                line2.to_string(),
                 egui::FontId::proportional(theme::BAR_SIZE),
                 theme::TEXT_MUTED,
-            );
-        }
+                max_text_w,
+            ))
+        };
+        let pad_x = 10.0;
+        let pad_y = 6.0;
+        let content_w = galley1
+            .size()
+            .x
+            .max(galley2.as_ref().map_or(0.0, |g| g.size().x));
+        let content_h = galley1.size().y
+            + galley2
+                .as_ref()
+                .map_or(0.0, |g| 3.0 + g.size().y);
+        let width = (content_w + pad_x * 2.0).min((pane_rect.width() - 24.0).max(120.0));
+        let height = content_h + pad_y * 2.0;
+        let rect = egui::Rect::from_min_size(
+            egui::pos2((anchor.x - width).max(pane_rect.min.x + 12.0), anchor.y),
+            egui::vec2(width, height),
+        );
+        let g1_h = galley1.size().y;
+        egui::Area::new(egui::Id::new(("desktop-stale-toast", tab_id)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (box_rect, _) = ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(
+                    box_rect,
+                    egui::CornerRadius::same(theme::RADIUS_CONTROL),
+                    theme::OVERLAY_STRONG,
+                );
+                painter.rect_stroke(
+                    box_rect,
+                    egui::CornerRadius::same(theme::RADIUS_CONTROL),
+                    theme::stroke_border_subtle(),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(box_rect.min + egui::vec2(pad_x, pad_y), galley1, theme::WARN);
+                if let Some(g2) = galley2 {
+                    painter.galley(
+                        box_rect.min + egui::vec2(pad_x, pad_y + g1_h + 3.0),
+                        g2,
+                        theme::TEXT_MUTED,
+                    );
+                }
+            });
     }
 
     fn desktop_draw_toast(&self, ui: &mut egui::Ui, tab_id: TabId, pane_rect: egui::Rect) {
-        let Some((text, at)) = self.tabs.iter().find_map(|t| match t {
-            Tab::Desktop(d) if d.id == tab_id => d.toast.as_ref(),
+        let Some((text, at, stats_open)) = self.tabs.iter().find_map(|t| match t {
+            Tab::Desktop(d) if d.id == tab_id => d
+                .toast
+                .as_ref()
+                .map(|(txt, t)| (txt, *t, d.stats_open)),
             _ => None,
         }) else {
             return;
@@ -7124,20 +8470,42 @@ impl ControllerApp {
             return;
         }
         let painter = ui.painter_at(pane_rect);
-        let anchor = egui::pos2(pane_rect.center().x, pane_rect.min.y + theme::SPACE_LG);
-        let galley = painter.layout_no_wrap(
+        let max_text_w = (pane_rect.width() - 48.0).clamp(140.0, 420.0);
+        let galley = painter.layout(
             text.clone(),
             egui::FontId::proportional(theme::BAR_SIZE),
             theme::TEXT_BODY,
+            max_text_w,
         );
-        let size = galley.size() + egui::vec2(20.0, theme::SPACE_MD);
+        let pad = egui::vec2(12.0, 7.0);
+        let size = galley.size() + pad * 2.0;
+        let anchor_y = if stats_open {
+            (pane_rect.max.y - size.y * 0.5 - 56.0).max(pane_rect.min.y + 18.0)
+        } else {
+            pane_rect.min.y + size.y * 0.5 + 12.0
+        };
+        let anchor = egui::pos2(pane_rect.center().x, anchor_y);
         let rect = egui::Rect::from_center_size(anchor, size);
-        painter.rect_filled(
-            rect,
-            egui::CornerRadius::same(theme::RADIUS_CONTROL),
-            theme::OVERLAY_STRONG,
-        );
-        painter.galley(rect.min + egui::vec2(10.0, 6.0), galley, theme::TEXT_BODY);
+        egui::Area::new(egui::Id::new(("desktop-toast", tab_id)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .interactable(true)
+            .show(ui.ctx(), |ui| {
+                let (box_rect, _) = ui.allocate_exact_size(rect.size(), egui::Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(
+                    box_rect,
+                    egui::CornerRadius::same(theme::RADIUS_CONTROL),
+                    theme::OVERLAY_STRONG,
+                );
+                painter.rect_stroke(
+                    box_rect,
+                    egui::CornerRadius::same(theme::RADIUS_CONTROL),
+                    theme::stroke_border_subtle(),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(box_rect.min + pad, galley, theme::TEXT_BODY);
+            });
     }
 
     /// Apply the negotiated cursor presentation over the remote image.
@@ -7169,7 +8537,10 @@ impl ControllerApp {
             // else: unknown/empty (old node) — preserve OS cursor.
             return;
         }
-        let remote = shared.latest_cursor_for(d.id);
+        if let Some(updated) = shared.latest_cursor_if_changed_for(d.id, d.cursor_cache.rev) {
+            d.cursor_cache = updated;
+        }
+        let remote = &d.cursor_cache;
         if !remote.visible {
             ui.ctx().set_cursor_icon(egui::CursorIcon::None);
             return;
@@ -7259,11 +8630,18 @@ impl ControllerApp {
                 .pointer_hover_pos()
                 .filter(|p| content.contains(*p))
                 .unwrap_or_else(|| egui::pos2(content.min.x + 16.0, content.max.y - 32.0));
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::IMERect(
-                egui::Rect::from_min_size(ime_anchor, egui::vec2(2.0, 20.0)),
-            ));
+            let ime_rect = egui::Rect::from_min_size(
+                egui::pos2(ime_anchor.x.round(), ime_anchor.y.round()),
+                egui::vec2(2.0, 20.0),
+            );
+            if d.last_ime_rect != Some(ime_rect) {
+                d.last_ime_rect = Some(ime_rect);
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::IMERect(ime_rect));
+            }
         } else if d.ime_allowed {
             d.ime_allowed = false;
+            d.last_ime_rect = None;
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::IMEAllowed(false));
         }
@@ -7501,8 +8879,9 @@ impl ControllerApp {
             if fail_connect || d.connect_failed || d.user_stopped {
                 return;
             }
-            // Pace mock frames by `--max-fps` (default 30) so fps stats are honest.
-            let min_interval = Duration::from_secs_f32(1.0 / max_fps.max(1) as f32);
+            // Pace mock frames by per-tab `max_fps` (or `--max-fps` fallback) so fps stats are honest.
+            let target_fps = if d.max_fps > 0 { d.max_fps } else { max_fps }.clamp(1, 60);
+            let min_interval = Duration::from_secs_f32(1.0 / target_fps as f32);
             if d.last_frame.is_some_and(|t| t.elapsed() < min_interval) {
                 return;
             }
@@ -8202,8 +9581,18 @@ impl<'a> MouseEvent<'a> {
     }
 }
 
+fn desktop_stats_popover_rect(pane_rect: egui::Rect) -> egui::Rect {
+    let w = 296.0_f32.min((pane_rect.width() - 24.0).max(200.0));
+    let size = egui::vec2(w, 260.0);
+    let origin = egui::pos2(
+        (pane_rect.center().x - size.x / 2.0).max(pane_rect.left() + theme::SPACE_SM),
+        pane_rect.top() + theme::SPACE_MD,
+    );
+    egui::Rect::from_min_size(origin, size)
+}
+
 fn chrome_bar_button(ui: &mut egui::Ui, label: &str, tip: &str, active: bool) -> egui::Response {
-    ui.add(theme::icon_button(label, active)).on_hover_text(tip)
+    theme::add_toolbar_button(ui, label, active, true).on_hover_text(tip)
 }
 
 fn chrome_vsep(ui: &mut egui::Ui) {
@@ -8431,23 +9820,135 @@ fn egui_key_name(key: egui::Key) -> Option<&'static str> {
 
 fn banner(ui: &mut egui::Ui, text: &str, alert: bool) -> egui::Response {
     let (fill, color, stroke) = if alert {
-        (theme::DANGER_SOFT, theme::DANGER, theme::DANGER)
+        (theme::DANGER_SOFT, theme::DANGER, theme::DANGER_BORDER)
     } else {
-        (theme::ACCENT_SOFT, theme::TEXT_BODY, theme::BORDER)
+        (theme::ACCENT_SOFT, theme::TEXT_BODY, theme::ACCENT_BORDER)
     };
     egui::Frame::new()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0_f32, stroke))
-        .inner_margin(egui::Margin::same(theme::SPACE_SM as i8))
+        .inner_margin(egui::Margin::symmetric(theme::SPACE_MD as i8, theme::SPACE_SM as i8))
         .corner_radius(egui::CornerRadius::same(theme::RADIUS_CARD))
         .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(text)
-                    .size(theme::SECONDARY_SIZE)
-                    .color(color),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .size(theme::SECONDARY_SIZE)
+                        .color(color),
+                )
+                .wrap(),
             );
         })
         .response
+}
+
+fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp = |x: u8, y: u8| -> u8 {
+        ((x as f32) + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8
+    };
+    egui::Color32::from_rgba_premultiplied(
+        lerp(a.r(), b.r()),
+        lerp(a.g(), b.g()),
+        lerp(a.b(), b.b()),
+        lerp(a.a(), b.a()),
+    )
+}
+
+fn singleline_v_margin(ui: &egui::Ui, field_height: f32) -> i8 {
+    let row_h = ui.text_style_height(&egui::TextStyle::Body);
+    let vpad = super::field_pad::text_edit_v_margin_from_row_height(field_height, row_h);
+    vpad.round().clamp(0.0, 40.0) as i8
+}
+
+fn layout_ellipsized_singleline(
+    ui: &egui::Ui,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    max_width: f32,
+) -> Arc<egui::Galley> {
+    let full = ui.painter().layout_no_wrap(text.to_string(), font.clone(), color);
+    if full.size().x <= max_width + 0.5 || text.chars().count() <= 1 {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        let w = ui
+            .painter()
+            .layout_no_wrap(candidate, font.clone(), color)
+            .size()
+            .x;
+        if w <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let mut out: String = chars[..lo].iter().collect();
+    out.push('…');
+    ui.painter().layout_no_wrap(out, font, color)
+}
+
+fn segmented_pill_button(ui: &mut egui::Ui, label: &str, active: bool) -> egui::Response {
+    let (fill, stroke, text_color) = if active {
+        (
+            theme::ACCENT_SOFT,
+            egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER),
+            theme::ACCENT_HOVER,
+        )
+    } else {
+        (
+            theme::BG_PANEL,
+            theme::stroke_border_subtle(),
+            theme::TEXT_MUTED,
+        )
+    };
+    let resp = ui.add(
+        egui::Button::new(theme::medium_text(label, theme::BAR_SIZE, text_color))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::same(theme::RADIUS_CONTROL))
+            .min_size(egui::vec2(0.0, 26.0)),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn paint_file_doc_glyph(painter: &egui::Painter, rect: egui::Rect, color: egui::Color32) {
+    let s = egui::Stroke::new(1.25_f32, color);
+    let r = rect.shrink2(egui::vec2(2.0, 1.0));
+    let fold = 3.5_f32.min(r.width() * 0.4);
+    let pts = [
+        egui::pos2(r.left(), r.top()),
+        egui::pos2(r.right() - fold, r.top()),
+        egui::pos2(r.right(), r.top() + fold),
+        egui::pos2(r.right(), r.bottom()),
+        egui::pos2(r.left(), r.bottom()),
+        egui::pos2(r.left(), r.top()),
+    ];
+    for seg in pts.windows(2) {
+        painter.line_segment([seg[0], seg[1]], s);
+    }
+}
+
+fn paint_modal_scrim(ctx: &egui::Context, id_salt: impl std::hash::Hash) {
+    let screen = ctx.screen_rect();
+    egui::Area::new(egui::Id::new(id_salt))
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+            ui.painter().rect_filled(rect, 0.0, theme::MODAL_SCRIM);
+        });
 }
 
 fn status_pill(
@@ -8587,21 +10088,27 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn action_card_blurb(kind: CardButtonKind) -> &'static str {
+fn action_card_blurb(kind: CardButtonKind, policy: NodePolicy) -> &'static str {
     match kind {
         CardButtonKind::Terminal => "Interactive shell session",
         CardButtonKind::Files => "Browse, edit & transfer files",
-        CardButtonKind::ViewDesktop => "Watch remote screen",
-        CardButtonKind::ControlDesktop => "Full mouse & keyboard control",
+        CardButtonKind::Desktop => {
+            if policy.allows_remote_control() {
+                "Full mouse & keyboard control"
+            } else {
+                "Watch remote screen (view-only)"
+            }
+        }
     }
 }
 
-fn action_card_icon(kind: CardButtonKind) -> TabIcon {
+fn action_card_icon(kind: CardButtonKind, policy: NodePolicy) -> TabIcon {
     match kind {
         CardButtonKind::Terminal => TabIcon::Terminal,
         CardButtonKind::Files => TabIcon::Files,
-        CardButtonKind::ViewDesktop => TabIcon::Desktop { control: false },
-        CardButtonKind::ControlDesktop => TabIcon::Desktop { control: true },
+        CardButtonKind::Desktop => TabIcon::Desktop {
+            control: policy.allows_remote_control(),
+        },
     }
 }
 
@@ -8609,7 +10116,7 @@ fn action_card(
     ui: &mut egui::Ui,
     id: impl std::hash::Hash,
     width: f32,
-    kind: CardButtonKind,
+    icon: TabIcon,
     label: &str,
     blurb: &str,
     action: &Action,
@@ -8625,16 +10132,23 @@ fn action_card(
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, height), sense);
             let hovered = action.enabled && resp.hovered();
             let pressed = action.enabled && resp.is_pointer_button_down_on();
+            let hover_t = ui
+                .ctx()
+                .animate_bool(ui.id().with("action-card-hover"), hovered);
             let painter = ui.painter();
 
             let (fill, stroke) = if !action.enabled {
                 (theme::BG_PAGE, theme::stroke_border_subtle())
             } else if pressed {
                 (theme::BG_HOVER, egui::Stroke::new(1.0_f32, theme::ACCENT))
-            } else if hovered {
-                (theme::BG_HOVER, egui::Stroke::new(1.0_f32, theme::ACCENT_BORDER))
             } else {
-                (theme::BG_SURFACE, theme::stroke_border_subtle())
+                (
+                    lerp_color(theme::BG_SURFACE, theme::BG_HOVER, hover_t),
+                    egui::Stroke::new(
+                        1.0_f32,
+                        lerp_color(theme::BORDER_SUBTLE, theme::ACCENT_BORDER, hover_t),
+                    ),
+                )
             };
             painter.rect_filled(rect, egui::CornerRadius::same(theme::RADIUS_CARD), fill);
             painter.rect_stroke(
@@ -8652,16 +10166,17 @@ fn action_card(
             );
             let (plate_fill, icon_fg) = if !action.enabled {
                 (theme::BG_SURFACE, theme::TEXT_FAINT)
-            } else if hovered {
-                (theme::ACCENT_BG, theme::TEXT_ON_ACCENT)
             } else {
-                (theme::ACCENT_SOFT, theme::ACCENT_HOVER)
+                (
+                    lerp_color(theme::ACCENT_SOFT, theme::ACCENT_BG, hover_t),
+                    lerp_color(theme::ACCENT_HOVER, theme::TEXT_ON_ACCENT, hover_t),
+                )
             };
             painter.rect_filled(icon_plate, egui::CornerRadius::same(8), plate_fill);
             tabs::paint_tab_icon(
                 painter,
                 icon_plate.shrink(9.5),
-                action_card_icon(kind),
+                icon,
                 icon_fg,
             );
 
@@ -8743,37 +10258,28 @@ fn action_card(
 
 fn labeled(ui: &mut egui::Ui, name: &str, text: &mut String, secret: bool) -> egui::Response {
     ui.label(theme::muted_text(name));
-    let edit = centered_singleline(ui, text, secret);
-    style_text_edit(ui, edit)
-}
-
-/// Shared TextEdit for Username / Password / Relay / Certificate pin / Trust /
-/// authenticator — vertical margin from font metrics so glyphs and password
-/// bullets stay centered in the tall field (t484). Never logs `text`.
-fn centered_singleline<'a>(
-    ui: &egui::Ui,
-    text: &'a mut String,
-    secret: bool,
-) -> egui::TextEdit<'a> {
-    let ppp = ui.ctx().pixels_per_point();
-    let font_size = theme::BODY_SIZE;
-    let vpad = super::field_pad::text_edit_v_margin(theme::BTN_PRIMARY_H, font_size, ppp);
-    // egui Margin uses i8; clamp to a sane range for extreme DPI.
-    let v = vpad.round().clamp(0.0, 40.0) as i8;
+    let v = singleline_v_margin(ui, theme::BTN_PRIMARY_H);
     let avail_w = ui.available_width();
     let desired_w = if avail_w.is_finite() {
         (avail_w - theme::BTN_PAD_X * 2.0).max(80.0)
     } else {
         320.0
     };
-    egui::TextEdit::singleline(text)
-        .password(secret)
-        .desired_width(desired_w)
-        .min_size(egui::vec2(0.0, theme::BTN_PRIMARY_H))
-        .margin(egui::Margin::symmetric(theme::BTN_PAD_X as i8, v))
+    style_text_edit(ui, text, secret, |t| {
+        egui::TextEdit::singleline(t)
+            .password(secret)
+            .desired_width(desired_w)
+            .min_size(egui::vec2(0.0, theme::BTN_PRIMARY_H))
+            .margin(egui::Margin::symmetric(theme::BTN_PAD_X as i8, v))
+    })
 }
 
-fn style_text_edit(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+fn style_text_edit(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    is_password: bool,
+    build: impl FnOnce(&mut String) -> egui::TextEdit<'_>,
+) -> egui::Response {
     let mut visuals = ui.visuals().clone();
     visuals.extreme_bg_color = theme::BG_INPUT;
     visuals.selection.bg_fill = theme::ACCENT_BG;
@@ -8782,7 +10288,7 @@ fn style_text_edit(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Respons
     visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
     ui.scope(|ui| {
         *ui.visuals_mut() = visuals;
-        ui.add(edit)
+        super::text_select::show_editable_text_edit(ui, text, is_password, build).response
     })
     .inner
 }
@@ -9082,6 +10588,30 @@ mod geometry_tests {
             self.click_rect(rect);
         }
 
+        fn double_click_tab_item(&mut self, id: &str) {
+            let rect = tab_item_rect(&self.app.debug_layout, id).expect(id);
+            // Click slightly left of center so we always hit the tab body, never the close button.
+            let pos = egui::pos2(rect[0] + rect[2] * 0.4, rect[1] + rect[3] * 0.5);
+            for _ in 0..2 {
+                self.pending_events.push(egui::Event::PointerMoved(pos));
+                self.pending_events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                });
+                self.pass();
+                self.pending_events.push(egui::Event::PointerMoved(pos));
+                self.pending_events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+                self.pass();
+            }
+        }
+
         fn titles_from(output: &egui::FullOutput) -> Vec<String> {
             let mut titles = Vec::new();
             for viewport in output.viewport_output.values() {
@@ -9340,11 +10870,7 @@ mod geometry_tests {
             )
         });
         let vis = item_rect(layout, &format!("{key}:vis")).expect("vis rect");
-        let min_w = if key.ends_with("View desktop") || key.ends_with("Control desktop") {
-            90.0
-        } else {
-            48.0
-        };
+        let min_w = if key.ends_with("Desktop") { 56.0 } else { 48.0 };
         assert!(
             raw[2] >= min_w,
             "{key} raw width too small (label incomplete?): {raw:?}"
@@ -9374,11 +10900,7 @@ mod geometry_tests {
             )
         });
         let vis = item_rect(layout, &format!("{key}:vis")).expect("vis rect");
-        let min_w = if key.ends_with("View desktop") || key.ends_with("Control desktop") {
-            90.0
-        } else {
-            48.0
-        };
+        let min_w = if key.ends_with("Desktop") { 56.0 } else { 48.0 };
         assert!(
             raw[2] >= min_w,
             "{key} raw width too small (label incomplete?): {raw:?}"
@@ -9414,13 +10936,13 @@ mod geometry_tests {
         vis[2] > 0.5 && vis[3] > 0.5
     }
 
-    fn assert_view_desktop_fully_in_clip(layout: &DebugLayout) {
+    fn assert_desktop_fully_in_clip(layout: &DebugLayout) {
         let w = if layout.main_rect[2] > 0.0 {
             layout.main_rect[0] + layout.main_rect[2]
         } else {
             1920.0
         };
-        assert_action_fully_visible(layout, "action_btn:workstation:View desktop", w);
+        assert_action_fully_visible(layout, "action_btn:workstation:Desktop", w);
     }
 
     #[test]
@@ -9474,18 +10996,15 @@ mod geometry_tests {
     }
 
     #[test]
-    fn rail_view_desktop_label_fully_visible_when_rail_shown() {
+    fn rail_desktop_label_fully_visible_when_rail_shown() {
         let mut harn = Harness::new(1280.0, 800.0);
         harn.app.selected_id = Some("workstation".into());
         harn.pass();
         harn.pass();
         assert!(model::machine_rail_visible(1280.0));
-        assert_view_desktop_fully_in_clip(&harn.app.debug_layout);
-        assert_action_fully_visible(
-            &harn.app.debug_layout,
-            "action_btn:workstation:Control desktop",
-            1280.0,
-        );
+        assert_desktop_fully_in_clip(&harn.app.debug_layout);
+        assert!(item_rect(&harn.app.debug_layout, "action_btn:workstation:View desktop:raw").is_none());
+        assert!(item_rect(&harn.app.debug_layout, "action_btn:workstation:Control desktop:raw").is_none());
         let workstation = harn
             .app
             .nodes
@@ -9499,12 +11018,7 @@ mod geometry_tests {
         harn.app.back_to_machines(None);
         harn.pass();
         harn.pass();
-        assert_view_desktop_fully_in_clip(&harn.app.debug_layout);
-        assert_action_fully_visible(
-            &harn.app.debug_layout,
-            "action_btn:workstation:Control desktop",
-            1280.0,
-        );
+        assert_desktop_fully_in_clip(&harn.app.debug_layout);
     }
 
     #[test]
@@ -9884,13 +11398,9 @@ mod geometry_tests {
         harn.pass();
         let layout = &harn.app.debug_layout;
         assert!(
-            item_rect(layout, "action_btn:headless-node:View desktop:raw").is_none(),
-            "headless must not show View desktop: {:?}",
+            item_rect(layout, "action_btn:headless-node:Desktop:raw").is_none(),
+            "headless must not show Desktop: {:?}",
             layout.toolbar_items
-        );
-        assert!(
-            item_rect(layout, "action_btn:headless-node:Control desktop:raw").is_none(),
-            "headless must not show Control desktop"
         );
         assert!(
             item_rect(layout, "display_note").is_some(),
@@ -9901,36 +11411,58 @@ mod geometry_tests {
     }
 
     #[test]
-    fn view_only_disables_control_with_reason() {
+    fn desktop_card_opens_control_for_full_view_for_remote_view_and_disables_for_exec() {
+        // 1. Full access: clicking Desktop opens directly in control mode.
         let mut harn = Harness::new(1024.0, 756.0);
-        let mut node = harn
-            .app
-            .nodes
-            .iter()
-            .find(|n| n.id == "workstation")
-            .cloned()
-            .expect("workstation");
-        node.effective = NodePolicy::remote_view();
-        node.policy = NodePolicy::remote_view();
-        node.access = "remote-view".into();
-        node.has_display = Some(true);
+        harn.app.selected_id = Some("workstation".into());
+        harn.pass();
+        harn.pass();
+        assert_action_fully_visible(&harn.app.debug_layout, "action_btn:workstation:Desktop", 1024.0);
+        harn.click_item("action_card:workstation:Desktop");
+        assert!(
+            matches!(harn.app.active_tab_ref(), Some(Tab::Desktop(d)) if d.control),
+            "Desktop card on full-access node must open directly in control mode"
+        );
+
+        // 2. remote-view access: Desktop card stays usable and opens in view-only mode.
+        let mut harn = Harness::new(1024.0, 756.0);
         if let Some(existing) = harn.app.nodes.iter_mut().find(|n| n.id == "workstation") {
-            *existing = node;
+            existing.effective = NodePolicy::remote_view();
+            existing.policy = NodePolicy::remote_view();
+            existing.access = "remote-view".into();
+            existing.has_display = Some(true);
+        }
+        harn.app.selected_id = Some("workstation".into());
+        harn.pass();
+        harn.pass();
+        assert_action_fully_visible(&harn.app.debug_layout, "action_btn:workstation:Desktop", 1024.0);
+        harn.click_item("action_card:workstation:Desktop");
+        assert!(
+            matches!(harn.app.active_tab_ref(), Some(Tab::Desktop(d)) if !d.control),
+            "Desktop card on remote-view node must fall back to view-only mode"
+        );
+
+        // 3. exec access on a display node: Desktop stays visible (disabled) with inline reason.
+        let mut harn = Harness::new(1024.0, 756.0);
+        if let Some(existing) = harn.app.nodes.iter_mut().find(|n| n.id == "workstation") {
+            existing.effective = NodePolicy::exec();
+            existing.policy = NodePolicy::exec();
+            existing.access = "exec".into();
+            existing.has_display = Some(true);
         }
         harn.app.selected_id = Some("workstation".into());
         harn.pass();
         harn.pass();
         let layout = &harn.app.debug_layout;
-        assert_action_fully_visible(layout, "action_btn:workstation:View desktop", 1024.0);
-        let raw = item_rect(layout, "action_btn:workstation:Control desktop:raw")
-            .expect("Control desktop should stay visible (disabled, not hidden)");
-        let vis = item_rect(layout, "action_btn:workstation:Control desktop:vis").expect("control vis");
+        let raw = item_rect(layout, "action_btn:workstation:Desktop:raw")
+            .expect("Desktop should stay visible (disabled, not hidden)");
+        let vis = item_rect(layout, "action_btn:workstation:Desktop:vis").expect("desktop vis");
         assert!(
             (vis[2] - raw[2]).abs() <= 1.0,
-            "Control clipped: {raw:?} {vis:?}"
+            "Desktop clipped: {raw:?} {vis:?}"
         );
-        let reason = item_rect(layout, "action_reason:workstation:Control desktop");
-        assert!(reason.is_some(), "disabled Control needs an inline reason");
+        let reason = item_rect(layout, "action_reason:workstation:Desktop");
+        assert!(reason.is_some(), "disabled Desktop needs an inline reason");
     }
 
     #[test]
@@ -9981,7 +11513,7 @@ mod geometry_tests {
         assert!(
             item_rect(
                 &harn.app.debug_layout,
-                &format!("action_btn:{headless}:View desktop:raw")
+                &format!("action_btn:{headless}:Desktop:raw")
             )
             .is_none(),
             "preview headless must not look like a usable desktop"
@@ -10226,7 +11758,7 @@ mod geometry_tests {
             "721 must fold the rail"
         );
         let selected = harn.app.selected_id.clone().expect("selection");
-        let labels = ["Terminal", "Files", "View desktop", "Control desktop"];
+        let labels = ["Terminal", "Files", "Desktop"];
         let keys: Vec<String> = labels
             .iter()
             .map(|label| format!("action_btn:{selected}:{label}"))
@@ -10251,8 +11783,8 @@ mod geometry_tests {
             .collect();
         assert_eq!(
             ours.len(),
-            4,
-            "desktop node should show four cards at 721, got {ours:?}"
+            3,
+            "desktop node should show three cards at 721, got {ours:?}"
         );
         let xs: Vec<i32> = {
             let mut v: Vec<i32> = keys
@@ -10267,8 +11799,8 @@ mod geometry_tests {
             v
         };
         assert!(
-            xs.len() <= 2,
-            "721 must use one or two columns, not three: xs={xs:?}"
+            xs.len() <= 3,
+            "721 must use at most three columns: xs={xs:?}"
         );
 
         for key in &keys {
@@ -10379,7 +11911,7 @@ mod geometry_tests {
     }
 
     #[test]
-    fn wide_connect_cards_use_two_by_two_not_three_plus_one() {
+    fn wide_connect_cards_fit_three_in_a_single_row() {
         for (w, h) in [(1026.0, 759.0), (1080.0, 760.0), (1920.0, 1135.0)] {
             let mut harn = Harness::new(w, h);
             harn.app.selected_id = Some("workstation".into());
@@ -10392,16 +11924,16 @@ mod geometry_tests {
                 .collect();
             assert_eq!(
                 ours.len(),
-                4,
-                "desktop node should show four cards at {w}x{h}"
+                3,
+                "desktop node should show three cards at {w}x{h}"
             );
             let mut ys: Vec<i32> = ours.iter().map(|(_, r)| r[1].round() as i32).collect();
             ys.sort();
             ys.dedup();
             assert_eq!(
                 ys.len(),
-                2,
-                "four cards should be a 2x2, not 3+1, at {w}: ys={ys:?} cards={ours:?}"
+                1,
+                "three cards should sit in a single row at {w}: ys={ys:?} cards={ours:?}"
             );
             assert_cards_inside_visible_clip(&harn.app.debug_layout);
         }
@@ -10608,24 +12140,24 @@ mod geometry_tests {
     }
 
     #[test]
-    fn tab_from_control_card_to_details_paints_ring_and_enter_expands() {
+    fn tab_from_desktop_card_to_details_paints_ring_and_enter_expands() {
         for (w, h) in [(1080.0_f32, 760.0_f32), (721.0, 759.0)] {
             let mut harn = Harness::preview(w, h, super::super::LiveHooks::production());
             harn.app.selected_id = Some("preview-fixture-desktop".into());
             harn.pass();
             harn.pass();
-            let control = "focus:action_card:preview-fixture-desktop:Control desktop";
+            let desktop = "focus:action_card:preview-fixture-desktop:Desktop";
             let details = "focus:details";
             assert!(
-                tab_until_focus(&mut harn, control, 40),
-                "never focused Control desktop at {w}x{h}: {:?}",
+                tab_until_focus(&mut harn, desktop, 40),
+                "never focused Desktop at {w}x{h}: {:?}",
                 harn.focused_ids()
             );
             harn.press_tab(false);
             let _ = scroll_item_fully_into_view(&mut harn, "details");
             assert!(
                 harn.focused_ids().iter().any(|id| id == details),
-                "Tab after Control should focus Details at {w}x{h}, got {:?}",
+                "Tab after Desktop should focus Details at {w}x{h}, got {:?}",
                 harn.focused_ids()
             );
             assert_painted_focus_outer_inside_clip(&harn.app.debug_layout, "details");
@@ -10996,6 +12528,7 @@ mod geometry_tests {
         harn.app.shared.push(UiEvent::Pty {
             gen: gen1,
             bytes: b"sufa$ ".to_vec(),
+            pty_meta: None,
         });
         harn.pass();
         assert!(harn.active_terminal().got_output);
@@ -11077,6 +12610,7 @@ mod geometry_tests {
         harn.app.shared.push(UiEvent::Pty {
             gen: gen1,
             bytes: b"ltl@surf:~$ ".to_vec(),
+            pty_meta: None,
         });
         harn.pass();
         assert!(harn.active_terminal().alive);
@@ -11259,6 +12793,7 @@ mod geometry_tests {
         harn.app.shared.push(UiEvent::Pty {
             gen: gen_a,
             bytes: b"alpha$ ".to_vec(),
+            pty_meta: None,
         });
         harn.pass();
         assert!(harn.active_terminal().alive);
@@ -11359,6 +12894,7 @@ mod geometry_tests {
         harn.app.shared.push(UiEvent::Pty {
             gen: g2,
             bytes: b"tab2-only\r\n".to_vec(),
+            pty_meta: None,
         });
         harn.pass();
         assert!(!harn.app.terminal_by_id_mut(t1).unwrap().got_output);
@@ -11672,5 +13208,1210 @@ mod geometry_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn desktop_zoom_popup_reachable_at_default_1080_and_icons_width() {
+        for (w, h) in [(1080.0_f32, 760.0_f32), (960.0, 700.0)] {
+            let mut harn = Harness::new(w, h);
+            let desk = harn
+                .app
+                .nodes
+                .iter()
+                .find(|n| n.id == "workstation")
+                .cloned()
+                .expect("workstation");
+            harn.app.open_desktop_tab(&desk, true);
+            harn.pass();
+            harn.pass();
+            let zoom_rect = harn
+                .app
+                .debug_layout
+                .toolbar_items
+                .iter()
+                .find(|(id, _)| id == "zoom")
+                .map(|(_, r)| *r);
+            assert!(
+                zoom_rect.is_some_and(|r| r[2] >= 24.0 && r[0] + r[2] <= w + 1.5),
+                "zoom/stream button must be present & clickable at {w}×{h}: {:?}",
+                harn.app.debug_layout.toolbar_items
+            );
+        }
+    }
+
+    #[test]
+    fn desktop_stats_popover_blocks_remote_click_through() {
+        let mut harn = Harness::new(1280.0, 800.0);
+        let desk = harn
+            .app
+            .nodes
+            .iter()
+            .find(|n| n.id == "workstation")
+            .cloned()
+            .expect("workstation");
+        let did = harn.app.open_desktop_tab(&desk, true);
+        harn.pass();
+        harn.pass();
+        harn.app.desktop_by_id_mut(did).unwrap().stats_open = true;
+        harn.pass();
+        let pane = {
+            let r = harn.app.debug_layout.pane_rect;
+            egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
+        };
+        let stats_center = desktop_stats_popover_rect(pane).center();
+        let _ = drain_mouse_inputs(&mut harn.cmd_rx);
+
+        harn.pending_events
+            .push(egui::Event::PointerMoved(stats_center));
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos: stats_center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos: stats_center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        harn.pass();
+
+        let forwarded = drain_mouse_inputs(&mut harn.cmd_rx);
+        assert!(
+            forwarded.is_empty(),
+            "clicks on desktop_stats_popover must NOT leak to remote desktop: {forwarded:?}"
+        );
+    }
+
+    #[test]
+    fn terminal_rollback_echo_end_to_end_via_pty_meta_and_seq() {
+        let mut harn = Harness::new(1080.0, 760.0);
+        harn.app.preview_ui = false;
+        let node = harn.app.nodes[0].clone();
+        let tid = harn.app.open_terminal_tab(&node);
+        let gen = harn.app.terminal_by_id_mut(tid).unwrap().gen;
+        harn.pass();
+        while harn.cmd_rx.try_recv().is_ok() {}
+
+        // 1. Node reports authoritative Unix canonical+echo PTY mode + prompt output.
+        harn.app.shared.push(UiEvent::PtyMeta {
+            gen,
+            mode_supported: true,
+            mode: Some(agentlink_core::PtyModeState {
+                echo: true,
+                icanon: true,
+            }),
+            input_seq_ack: None,
+            rtt_us: 80_000,
+        });
+        harn.app.shared.push(UiEvent::Pty {
+            gen,
+            bytes: b"$ ".to_vec(),
+            pty_meta: Some(agentlink_core::PtyChunkMeta {
+                mode: Some(agentlink_core::PtyModeState {
+                    echo: true,
+                    icanon: true,
+                }),
+                input_seq_ack: None,
+            }),
+        });
+        harn.pass();
+
+        // 2. Typing 'x' emits Cmd::PtyWriteGen with input_seq=Some(1) and paints immediately.
+        harn.pending_events.push(egui::Event::Text("x".into()));
+        harn.pass();
+        let mut saw_seq = None;
+        while let Ok(cmd) = harn.cmd_rx.try_recv() {
+            if let Cmd::PtyWriteGen {
+                gen: g,
+                data,
+                input_seq,
+            } = cmd
+            {
+                if g == gen && data == b"x" {
+                    saw_seq = input_seq;
+                }
+            }
+        }
+        assert_eq!(saw_seq, Some(1), "outbound keystroke must carry input_seq=1");
+        assert!(
+            harn.app
+                .terminal_by_id_mut(tid)
+                .unwrap()
+                .emulator
+                .local_echo()
+                .has_painted_overlay(),
+            "canonical echo keystroke must paint speculatively with zero-frame delay"
+        );
+
+        // 3. Authoritative no-echo mode flip (e.g., sudo/passwd) rolls back overlay immediately.
+        harn.app.shared.push(UiEvent::PtyMeta {
+            gen,
+            mode_supported: true,
+            mode: Some(agentlink_core::PtyModeState {
+                echo: false,
+                icanon: true,
+            }),
+            input_seq_ack: Some(1),
+            rtt_us: 80_000,
+        });
+        harn.pass();
+        assert!(
+            !harn
+                .app
+                .terminal_by_id_mut(tid)
+                .unwrap()
+                .emulator
+                .local_echo()
+                .has_painted_overlay(),
+            "canonical no-echo mode must immediately roll back painted overlay"
+        );
+    }
+
+    #[test]
+    fn terminal_speculative_echo_paints_immediately_on_windows_and_reconciles_real_echo() {
+        let mut harn = Harness::new(1080.0, 760.0);
+        harn.app.preview_ui = false;
+        let node = harn.app.nodes[0].clone();
+        let tid = harn.app.open_terminal_tab(&node);
+        let gen = harn.app.terminal_by_id_mut(tid).unwrap().gen;
+        harn.pass();
+        while harn.cmd_rx.try_recv().is_ok() {}
+
+        // 1. Windows ConPTY / legacy node sends prompt with NO termios telemetry (`pty_meta: None`).
+        harn.app.shared.push(UiEvent::Pty {
+            gen,
+            bytes: b"PS C:\\Users\\dev> ".to_vec(),
+            pty_meta: None,
+        });
+        harn.pass();
+
+        // 2. Typing `echo hi` paints speculatively on frame 0 before any remote echo arrives.
+        harn.pending_events.push(egui::Event::Text("echo hi".into()));
+        harn.pass();
+        {
+            let emu = &harn.app.terminal_by_id_mut(tid).unwrap().emulator;
+            let ov = emu.local_echo().overlay_cells(emu.term_ref());
+            let preview: String = ov.iter().map(|c| c.ch).collect();
+            assert_eq!(preview, "echo hi");
+            assert_eq!(emu.viewport_text().trim_end(), "PS C:\\Users\\dev>");
+        }
+
+        // 3. Partial remote echo (`echo `) hands off those cells to the real grid while `hi` stays previewed.
+        harn.app.shared.push(UiEvent::Pty {
+            gen,
+            bytes: b"\x1b[93mecho\x1b[m ".to_vec(),
+            pty_meta: None,
+        });
+        harn.pass();
+        {
+            let emu = &harn.app.terminal_by_id_mut(tid).unwrap().emulator;
+            let ov = emu.local_echo().overlay_cells(emu.term_ref());
+            let preview: String = ov.iter().map(|c| c.ch).collect();
+            assert_eq!(preview, "hi");
+            assert_eq!(emu.local_echo().rollback_count(), 0);
+        }
+
+        // 4. Final remote echo (`hi`) clears the overlay completely, leaving only the real echo.
+        harn.app.shared.push(UiEvent::Pty {
+            gen,
+            bytes: b"hi".to_vec(),
+            pty_meta: None,
+        });
+        harn.pass();
+        {
+            let emu = &harn.app.terminal_by_id_mut(tid).unwrap().emulator;
+            assert!(!emu.local_echo().has_painted_overlay());
+            assert_eq!(emu.viewport_text().trim_end(), "PS C:\\Users\\dev> echo hi");
+            assert_eq!(emu.local_echo().rollback_count(), 0);
+        }
+    }
+
+    #[test]
+    fn settings_narrow_640_keeps_toggles_in_bounds() {
+        let mut harn = Harness::new(640.0, 480.0);
+        harn.app.preview_ui = false;
+        harn.app.notice = "Start on login is on.".into();
+        harn.app.open_settings_tab();
+        harn.pass();
+        harn.pass();
+
+        for key in ["settings_autostart", "settings_osc52"] {
+            let rect = harn
+                .app
+                .debug_layout
+                .toolbar_items
+                .iter()
+                .find(|(id, _)| id == key)
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("missing {key} in settings layout"));
+            assert!(
+                rect[0] >= 0.0 && rect[0] + rect[2] <= 640.5 && rect[2] >= 48.0,
+                "{key} overflowed or collapsed at 640px: {rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_tab_double_click_rename_commit_cancel_reset_and_pty_isolation() {
+        let mut harn = Harness::new(1280.0, 800.0);
+        harn.app.preview_ui = false;
+        let node = harn.app.nodes[0].clone(); // quant67
+        let t1 = harn.app.open_terminal_tab(&node);
+        let t2 = harn.app.open_terminal_tab(&node);
+        harn.pass();
+        harn.pass();
+        while harn.cmd_rx.try_recv().is_ok() {}
+
+        // Initial same-node tabs are disambiguated.
+        assert_eq!(
+            harn.app.compute_tab_labels(),
+            vec![
+                (t1, "quant67 (1)".to_string()),
+                (t2, "quant67 (2)".to_string()),
+            ]
+        );
+
+        // 1. Double-click inactive terminal tab t1 -> activates t1 and opens inline rename.
+        harn.double_click_tab_item(&format!("tab:{t1}"));
+        assert_eq!(harn.app.active_tab, t1);
+        assert_eq!(
+            harn.app.renaming_tab.as_ref().map(|r| r.tab_id),
+            Some(t1),
+            "double-clicking terminal tab must start inline rename"
+        );
+        // Let the TextEdit render and acquire focus + select-all.
+        harn.pass();
+        assert!(
+            !harn.app.terminal_by_id_mut(t1).unwrap().emulator.focused,
+            "terminal emulator must not steal focus while renaming tab"
+        );
+
+        // 2. Type replacement CJK/ASCII name and press Enter: must NOT leak any bytes to PTY.
+        harn.pending_events
+            .push(egui::Event::Text("日志-build".into()));
+        harn.pass();
+        harn.press_key(egui::Key::Enter, egui::Modifiers::default());
+        harn.pass();
+
+        assert!(
+            harn.app.renaming_tab.is_none(),
+            "Enter must finish tab rename"
+        );
+        // Custom-titled tab shows exact custom title; remaining single default tab drops "(2)".
+        assert_eq!(
+            harn.app.compute_tab_labels(),
+            vec![
+                (t1, "日志-build".to_string()),
+                (t2, "quant67".to_string()),
+            ]
+        );
+        assert_eq!(
+            harn.app.compute_window_title(),
+            "Terminal — 日志-build · AgentLink"
+        );
+        while let Ok(cmd) = harn.cmd_rx.try_recv() {
+            assert!(
+                !matches!(cmd, Cmd::PtyWrite { .. } | Cmd::PtyWriteGen { .. }),
+                "rename typing and Enter must NEVER leak to PTY"
+            );
+        }
+
+        // 3. Subsequent typing goes immediately to the terminal PTY (focus restored automatically).
+        harn.pending_events.push(egui::Event::Text("z".into()));
+        harn.pass();
+        let mut saw_pty_z = false;
+        while let Ok(cmd) = harn.cmd_rx.try_recv() {
+            if let Cmd::PtyWriteGen { data, .. } = cmd {
+                if data == b"z" {
+                    saw_pty_z = true;
+                }
+            }
+        }
+        assert!(
+            saw_pty_z,
+            "terminal must regain keyboard focus immediately after Enter commits rename"
+        );
+
+        // 4. Double-click t1 again, edit, then press Escape -> cancels without leaking ESC.
+        harn.double_click_tab_item(&format!("tab:{t1}"));
+        harn.pass();
+        assert_eq!(
+            harn.app.renaming_tab.as_ref().map(|r| r.tab_id),
+            Some(t1)
+        );
+        harn.pending_events.push(egui::Event::Text("discard-me".into()));
+        harn.pass();
+        harn.press_key(egui::Key::Escape, egui::Modifiers::default());
+        harn.pass();
+
+        assert!(harn.app.renaming_tab.is_none(), "Escape must cancel rename");
+        assert_eq!(
+            harn.app.compute_tab_labels()[0],
+            (t1, "日志-build".to_string()),
+            "Escape must preserve previous custom title"
+        );
+        while let Ok(cmd) = harn.cmd_rx.try_recv() {
+            assert!(
+                !matches!(cmd, Cmd::PtyWrite { .. } | Cmd::PtyWriteGen { .. }),
+                "rename cancel Escape must NEVER leak to PTY"
+            );
+        }
+
+        // 5. Clicking outside (into the terminal canvas) commits the edited name.
+        harn.double_click_tab_item(&format!("tab:{t1}"));
+        harn.pass();
+        harn.pending_events.push(egui::Event::Text("worker".into()));
+        harn.pass();
+        let pane_rect = harn.app.debug_layout.main_rect;
+        harn.click_rect(pane_rect);
+        harn.pass();
+        assert!(
+            harn.app.renaming_tab.is_none(),
+            "clicking outside must finish rename"
+        );
+        assert_eq!(
+            harn.app.compute_tab_labels()[0],
+            (t1, "worker".to_string()),
+            "clicking outside must commit rename"
+        );
+
+        // 6. Submitting blank/whitespace resets custom title back to default disambiguated label.
+        harn.double_click_tab_item(&format!("tab:{t1}"));
+        harn.pass();
+        harn.pending_events.push(egui::Event::Text("   ".into()));
+        harn.pass();
+        harn.press_key(egui::Key::Enter, egui::Modifiers::default());
+        harn.pass();
+        assert_eq!(
+            harn.app.compute_tab_labels(),
+            vec![
+                (t1, "quant67 (1)".to_string()),
+                (t2, "quant67 (2)".to_string()),
+            ]
+        );
+        // 7. Clicking tab t1 then quickly clicking tab t2 must switch tabs, NOT rename t2;
+        //    and clicking t2 -> terminal canvas -> t2 must NOT falsely double-click t2.
+        harn.click_tab_item(&format!("tab:{t1}"));
+        harn.click_tab_item(&format!("tab:{t2}"));
+        harn.pass();
+        assert_eq!(harn.app.active_tab, t2);
+        assert!(
+            harn.app.renaming_tab.is_none(),
+            "fast clicks on different tabs must not trigger rename"
+        );
+        let pane_rect = harn.app.debug_layout.main_rect;
+        harn.click_rect(pane_rect);
+        harn.click_tab_item(&format!("tab:{t2}"));
+        harn.pass();
+        assert!(
+            harn.app.renaming_tab.is_none(),
+            "clicking pane between tab clicks must clear double-click tracker"
+        );
+    }
+
+    #[test]
+    fn non_terminal_tabs_ignore_double_click_rename_and_scrolled_terminal_renames_cleanly() {
+        let mut harn = Harness::new(1280.0, 800.0);
+        let node_a = harn.app.nodes[0].clone();
+        let node_b = harn.app.nodes[1].clone();
+        let desk_id = harn.app.open_desktop_tab(&node_b, false);
+        let files_id = harn.app.open_files_tab(&node_a);
+        let settings_id = harn.app.open_settings_tab();
+        harn.pass();
+        harn.pass();
+
+        for item in [
+            "tab_machines".to_string(),
+            format!("tab:{desk_id}"),
+            format!("tab:{files_id}"),
+            format!("tab:{settings_id}"),
+        ] {
+            harn.double_click_tab_item(&item);
+            harn.pass();
+            assert!(
+                harn.app.renaming_tab.is_none(),
+                "non-terminal tab {item} must not enter rename mode on double-click"
+            );
+        }
+
+        // Scrolled narrow tab strip: wait for ScrollArea scroll-to-active animation, then
+        // double-click the active terminal tab and verify inline rename works cleanly.
+        let mut narrow = Harness::new(640.0, 480.0);
+        let quant = narrow.app.nodes[0].clone();
+        let mut last_id = 0;
+        for _ in 0..8 {
+            last_id = narrow.app.open_terminal_tab(&quant);
+        }
+        for _ in 0..16 {
+            narrow.pass();
+        }
+        narrow.double_click_tab_item(&format!("tab:{last_id}"));
+        narrow.pass();
+        assert_eq!(
+            narrow.app.renaming_tab.as_ref().map(|r| r.tab_id),
+            Some(last_id),
+            "scrolled terminal tab must enter inline rename mode"
+        );
+        narrow
+            .pending_events
+            .push(egui::Event::Text("deploy".into()));
+        narrow.pass();
+        narrow.press_key(egui::Key::Enter, egui::Modifiers::default());
+        narrow.pass();
+        assert!(narrow.app.renaming_tab.is_none());
+        let labels = narrow.app.compute_tab_labels();
+        assert_eq!(labels.last(), Some(&(last_id, "deploy".to_string())));
+    }
+
+    #[test]
+    fn custom_titlebar_controls_and_drag_emit_viewport_commands() {
+        if !window_chrome::uses_custom_window_controls() {
+            return;
+        }
+        const WIN_W: f32 = 1080.0;
+        const WIN_H: f32 = 760.0;
+        let mut harn = Harness::new(WIN_W, WIN_H);
+        harn.pass();
+        harn.pass();
+
+        let close_r = tab_item_rect(&harn.app.debug_layout, "win_close")
+            .expect("win_close must be present in tab_items");
+        let max_r = tab_item_rect(&harn.app.debug_layout, "win_maximize")
+            .expect("win_maximize must be present in tab_items");
+        let min_r = tab_item_rect(&harn.app.debug_layout, "win_minimize")
+            .expect("win_minimize must be present in tab_items");
+        let settings_r = tab_item_rect(&harn.app.debug_layout, "header_settings")
+            .expect("header_settings");
+        let menu_r = tab_item_rect(&harn.app.debug_layout, "tab_menu").expect("tab_menu");
+
+        // Flush to top-right corner, ordered left-to-right: settings < min < max < close.
+        assert!(
+            (close_r[0] + close_r[2] - WIN_W).abs() <= 1.5,
+            "win_close should be flush with right edge: {close_r:?}"
+        );
+        assert!(close_r[1].abs() <= 1.0, "win_close flush with top: {close_r:?}");
+        assert!(
+            (close_r[3] - theme::TAB_BAR_HEIGHT).abs() <= 1.0,
+            "win_close spans full bar height: {close_r:?}"
+        );
+        assert!(settings_r[0] + settings_r[2] < min_r[0]);
+        assert!((min_r[0] + min_r[2] - max_r[0]).abs() <= 1.0);
+        assert!((max_r[0] + max_r[2] - close_r[0]).abs() <= 1.0);
+
+        let click_cmds = |harn: &mut Harness, rect: [f32; 4]| -> Vec<egui::ViewportCommand> {
+            let center = egui::pos2(rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+            harn.pending_events.push(egui::Event::PointerMoved(center));
+            let _ = harn.pass_output();
+            harn.pending_events.push(egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            });
+            let _ = harn.pass_output();
+            harn.pending_events.push(egui::Event::PointerButton {
+                pos: center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            });
+            let out = harn.pass_output();
+            out.viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|v| v.commands.clone())
+                .unwrap_or_default()
+        };
+
+        assert!(
+            click_cmds(&mut harn, min_r).contains(&egui::ViewportCommand::Minimized(true)),
+            "clicking win_minimize must emit Minimized(true)"
+        );
+        assert!(
+            click_cmds(&mut harn, max_r).contains(&egui::ViewportCommand::Maximized(true)),
+            "clicking win_maximize must emit Maximized(true)"
+        );
+        assert!(
+            click_cmds(&mut harn, close_r).contains(&egui::ViewportCommand::Close),
+            "clicking win_close must emit Close"
+        );
+
+        // Advance past egui's 0.3s multi-click window after the caption button clicks above,
+        // then double-click empty titlebar space between tab_menu and right controls.
+        harn.time += 1.0;
+        let drag_pos = egui::pos2((menu_r[0] + menu_r[2] + settings_r[0]) * 0.5, 18.0);
+        harn.pending_events.push(egui::Event::PointerMoved(drag_pos));
+        let _ = harn.pass_output();
+        let mut saw_dbl_max = false;
+        for _ in 0..2 {
+            harn.pending_events.push(egui::Event::PointerButton {
+                pos: drag_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            });
+            let _ = harn.pass_output();
+            harn.pending_events.push(egui::Event::PointerButton {
+                pos: drag_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            });
+            let out = harn.pass_output();
+            let cmds = out
+                .viewport_output
+                .get(&egui::ViewportId::ROOT)
+                .map(|v| v.commands.clone())
+                .unwrap_or_default();
+            if cmds.contains(&egui::ViewportCommand::Maximized(true)) {
+                saw_dbl_max = true;
+                break;
+            }
+        }
+        assert!(
+            saw_dbl_max,
+            "double-clicking empty titlebar space must emit Maximized(true)"
+        );
+
+        // Dragging empty titlebar space emits ViewportCommand::StartDrag.
+        harn.time += 1.0;
+        harn.pending_events.push(egui::Event::PointerMoved(drag_pos));
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos: drag_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        });
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerMoved(egui::pos2(
+            drag_pos.x + 16.0,
+            drag_pos.y + 4.0,
+        )));
+        let drag_out = harn.pass_output();
+        let drag_cmds = drag_out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default();
+        assert!(
+            drag_cmds.contains(&egui::ViewportCommand::StartDrag),
+            "dragging empty titlebar space must emit StartDrag: {drag_cmds:?}"
+        );
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos: egui::pos2(drag_pos.x + 16.0, drag_pos.y + 4.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        });
+        let _ = harn.pass_output();
+
+        // AuthScreen::Login also paints a frameless titlebar with a clickable Close button.
+        harn.app.auth = AuthScreen::Login;
+        harn.time += 1.0;
+        harn.pass();
+        harn.pass();
+        let login_close = [
+            WIN_W - theme::WIN_CTRL_WIDTH,
+            0.0,
+            theme::WIN_CTRL_WIDTH,
+            theme::TAB_BAR_HEIGHT,
+        ];
+        assert!(
+            click_cmds(&mut harn, login_close).contains(&egui::ViewportCommand::Close),
+            "Login minimal titlebar close button must emit Close"
+        );
+    }
+
+    fn find_text_rect_in_shapes(
+        shapes: &[egui::epaint::ClippedShape],
+        needle: &str,
+    ) -> Option<egui::Rect> {
+        fn walk(
+            shape: &egui::epaint::Shape,
+            clip: egui::Rect,
+            needle: &str,
+        ) -> Option<egui::Rect> {
+            match shape {
+                egui::epaint::Shape::Text(ts) => {
+                    if ts.galley.text().contains(needle) {
+                        let r = ts.galley.rect.translate(ts.pos.to_vec2()).intersect(clip);
+                        if r.width() > 0.5 && r.height() > 0.5 {
+                            return Some(r);
+                        }
+                    }
+                    None
+                }
+                egui::epaint::Shape::Vec(children) => {
+                    for ch in children {
+                        if let Some(r) = walk(ch, clip, needle) {
+                            return Some(r);
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        // Reverse order so foreground popups/menus win over background text.
+        for clipped in shapes.iter().rev() {
+            if let Some(r) = walk(&clipped.shape, clipped.clip_rect, needle) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    fn find_exact_text_rect_in_shapes(
+        shapes: &[egui::epaint::ClippedShape],
+        exact: &str,
+    ) -> Option<egui::Rect> {
+        fn walk(
+            shape: &egui::epaint::Shape,
+            clip: egui::Rect,
+            exact: &str,
+        ) -> Option<egui::Rect> {
+            match shape {
+                egui::epaint::Shape::Text(ts) => {
+                    if ts.galley.text() == exact {
+                        let r = ts.galley.rect.translate(ts.pos.to_vec2()).intersect(clip);
+                        if r.width() > 0.5 && r.height() > 0.5 {
+                            return Some(r);
+                        }
+                    }
+                    None
+                }
+                egui::epaint::Shape::Vec(children) => {
+                    for ch in children {
+                        if let Some(r) = walk(ch, clip, exact) {
+                            return Some(r);
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        }
+        for clipped in shapes.iter().rev() {
+            if let Some(r) = walk(&clipped.shape, clipped.clip_rect, exact) {
+                return Some(r);
+            }
+        }
+        None
+    }
+
+    fn copied_texts_from(output: &egui::FullOutput) -> Vec<String> {
+        output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn drag_select(harn: &mut Harness, from: egui::Pos2, to: egui::Pos2) -> egui::FullOutput {
+        harn.pending_events.push(egui::Event::PointerMoved(from));
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = harn.pass_output();
+        let mid = egui::pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+        harn.pending_events.push(egui::Event::PointerMoved(mid));
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerMoved(to));
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harn.pass_output()
+    }
+
+    fn right_click_menu_output(harn: &mut Harness, pos: egui::Pos2) -> egui::FullOutput {
+        harn.pending_events.push(egui::Event::PointerMoved(pos));
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = harn.pass_output();
+        // Second pass guarantees newly-opened Area/menu has finalized geometry.
+        harn.pass_output()
+    }
+
+    fn click_pos_output(harn: &mut Harness, pos: egui::Pos2) -> egui::FullOutput {
+        harn.pending_events.push(egui::Event::PointerMoved(pos));
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = harn.pass_output();
+        harn.pending_events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harn.pass_output()
+    }
+
+    #[test]
+    fn gui_label_and_banner_drag_select_and_right_click_copy() {
+        let mut harn = Harness::new(1080.0, 760.0);
+        harn.app.auth = AuthScreen::Login;
+        harn.app.error = "TLS handshake failed: certificate mismatch".into();
+        let _ = harn.pass_output();
+        let out = harn.pass_output();
+
+        // 1. Drag-select a substring inside the error banner, right-click, and click Copy.
+        let banner_rect = find_text_rect_in_shapes(&out.shapes, "TLS handshake failed")
+            .expect("error banner text shape must exist");
+        let start = egui::pos2(banner_rect.left() + 2.0, banner_rect.center().y);
+        let end = egui::pos2(banner_rect.left() + banner_rect.width() * 0.45, banner_rect.center().y);
+        let _ = drag_select(&mut harn, start, end);
+        let selected = harn.app.text_select.selected_text().to_owned();
+        assert!(
+            selected.starts_with("TLS") && selected.len() < harn.app.error.len(),
+            "expected partial banner selection, got: {selected:?}"
+        );
+
+        let menu_out = right_click_menu_output(
+            &mut harn,
+            egui::pos2((start.x + end.x) * 0.5, banner_rect.center().y),
+        );
+        assert_eq!(
+            harn.app.text_select.selected_text(),
+            selected,
+            "right-click must NOT collapse text selection"
+        );
+        let copy_btn = find_exact_text_rect_in_shapes(&menu_out.shapes, "Copy")
+            .expect("right-click menu must show Copy");
+        let copy_out = click_pos_output(&mut harn, copy_btn.center());
+        assert_eq!(
+            copied_texts_from(&copy_out),
+            vec![selected.clone()],
+            "clicking Copy must copy exact selected substring"
+        );
+
+        // 2. Right-clicking directly on another label without dragging copies that full label.
+        let sub_rect = find_text_rect_in_shapes(&out.shapes, "Connect to your self-hosted relay.")
+            .expect("subtitle label must exist");
+        let menu_out2 = right_click_menu_output(&mut harn, sub_rect.center());
+        let copy_btn2 = find_exact_text_rect_in_shapes(&menu_out2.shapes, "Copy")
+            .expect("direct right-click on label must show Copy");
+        let copy_out2 = click_pos_output(&mut harn, copy_btn2.center());
+        assert_eq!(
+            copied_texts_from(&copy_out2),
+            vec!["Connect to your self-hosted relay.".to_string()]
+        );
+
+        // 3. Ctrl+C (`Event::Copy`) also copies the active global selection.
+        harn.pending_events.push(egui::Event::Copy);
+        let ctrl_c_out = harn.pass_output();
+        assert_eq!(
+            copied_texts_from(&ctrl_c_out),
+            vec!["Connect to your self-hosted relay.".to_string()]
+        );
+    }
+
+    #[test]
+    fn gui_action_card_and_machine_row_drag_select_without_clicking_and_right_click_copy() {
+        let mut harn = Harness::new(1280.0, 800.0);
+        harn.app.selected_id = Some("quant67".into());
+        let _ = harn.pass_output();
+        let out = harn.pass_output();
+
+        // 1. Custom-painted action_card subtitle ("Interactive shell session") is drag-selectable
+        //    WITHOUT activating the card, and right-click Copy copies the selection.
+        let blurb_rect = find_text_rect_in_shapes(&out.shapes, "Interactive shell session")
+            .expect("action_card blurb shape must exist");
+        let _ = drag_select(
+            &mut harn,
+            egui::pos2(blurb_rect.left() + 1.0, blurb_rect.center().y),
+            egui::pos2(blurb_rect.right() - 1.0, blurb_rect.center().y),
+        );
+        assert_eq!(
+            harn.app.active_tab, MACHINES_TAB_ID,
+            "dragging across action_card text must not open a tab"
+        );
+        let sel = harn.app.text_select.selected_text().to_owned();
+        assert!(
+            sel.contains("Interactive") && sel.contains("shell"),
+            "expected action_card blurb selected, got: {sel:?}"
+        );
+        let menu_out = right_click_menu_output(&mut harn, blurb_rect.center());
+        let copy_btn = find_exact_text_rect_in_shapes(&menu_out.shapes, "Copy")
+            .expect("Copy button must appear on action_card right-click");
+        let copy_out = click_pos_output(&mut harn, copy_btn.center());
+        assert_eq!(copied_texts_from(&copy_out), vec![sel]);
+
+        // 2. Machine rail row text ("workstation") is drag-selectable WITHOUT switching machines.
+        let row_rect = find_exact_text_rect_in_shapes(&out.shapes, "workstation")
+            .expect("workstation rail label must exist");
+        let _ = drag_select(
+            &mut harn,
+            egui::pos2(row_rect.left() + 1.0, row_rect.center().y),
+            egui::pos2(row_rect.right() - 1.0, row_rect.center().y),
+        );
+        assert_eq!(
+            harn.app.selected_id.as_deref(),
+            Some("quant67"),
+            "dragging across machine_row text must not switch selected machine"
+        );
+        let row_sel = harn.app.text_select.selected_text().to_owned();
+        assert!(
+            row_sel.contains("workstation"),
+            "expected workstation selected, got: {row_sel:?}"
+        );
+        let menu_out2 = right_click_menu_output(&mut harn, row_rect.center());
+        let copy_btn2 = find_exact_text_rect_in_shapes(&menu_out2.shapes, "Copy")
+            .expect("Copy button must appear on machine_row right-click");
+        let copy_out2 = click_pos_output(&mut harn, copy_btn2.center());
+        assert_eq!(copied_texts_from(&copy_out2), vec![row_sel]);
+    }
+
+    #[test]
+    fn gui_multi_span_drag_and_desktop_overlays_are_selectable_and_right_click_copyable() {
+        let mut harn = Harness::new(1280.0, 800.0);
+        harn.app.preview_ui = false;
+        harn.app.open_settings_tab();
+        let _ = harn.pass_output();
+        let out = harn.pass_output();
+
+        // 1. Multi-span vertical drag across Settings labels.
+        let r1 = find_text_rect_in_shapes(&out.shapes, "Start on login")
+            .expect("Start on login label");
+        let r2 = find_text_rect_in_shapes(&out.shapes, "Terminal local echo")
+            .expect("Terminal local echo label");
+        let _ = drag_select(
+            &mut harn,
+            egui::pos2(r1.left() + 1.0, r1.center().y),
+            egui::pos2(r2.right() - 1.0, r2.center().y),
+        );
+        let multi = harn.app.text_select.selected_text().to_owned();
+        assert!(
+            multi.contains("Start on login") && multi.contains("Terminal local echo"),
+            "multi-span drag must capture both labels, got: {multi:?}"
+        );
+        let menu_out = right_click_menu_output(&mut harn, r2.center());
+        let copy_btn = find_exact_text_rect_in_shapes(&menu_out.shapes, "Copy")
+            .expect("Copy menu on multi-span selection");
+        let copy_out = click_pos_output(&mut harn, copy_btn.center());
+        assert_eq!(copied_texts_from(&copy_out), vec![multi]);
+
+        // 2. Desktop stats popover & desktop toast text are right-click copyable.
+        let desk = harn.app.nodes[1].clone();
+        let desk_id = harn.app.open_desktop_tab(&desk, false);
+        if let Some(d) = harn.app.desktop_by_id_mut(desk_id) {
+            d.stats_open = true;
+            d.toast = Some(("Saved screenshot to /tmp/shot.png".into(), Instant::now()));
+        }
+        let _ = harn.pass_output();
+        let desk_out = harn.pass_output();
+
+        let toast_rect = find_text_rect_in_shapes(&desk_out.shapes, "Saved screenshot")
+            .expect("desktop toast text shape");
+        let toast_menu = right_click_menu_output(&mut harn, toast_rect.center());
+        let toast_copy = find_exact_text_rect_in_shapes(&toast_menu.shapes, "Copy")
+            .expect("Copy menu on desktop toast");
+        let toast_copy_out = click_pos_output(&mut harn, toast_copy.center());
+        assert_eq!(
+            copied_texts_from(&toast_copy_out),
+            vec!["Saved screenshot to /tmp/shot.png".to_string()]
+        );
+
+        let stats_rect = find_exact_text_rect_in_shapes(&desk_out.shapes, "Session stats")
+            .expect("desktop stats popover heading");
+        let stats_menu = right_click_menu_output(&mut harn, stats_rect.center());
+        let stats_copy = find_exact_text_rect_in_shapes(&stats_menu.shapes, "Copy")
+            .expect("Copy menu on desktop stats popover");
+        let stats_copy_out = click_pos_output(&mut harn, stats_copy.center());
+        assert_eq!(
+            copied_texts_from(&stats_copy_out),
+            vec!["Session stats".to_string()]
+        );
+    }
+
+    #[test]
+    fn gui_text_edit_right_click_preserves_selection_and_respects_password_masking() {
+        let mut harn = Harness::new(1080.0, 760.0);
+        harn.app.auth = AuthScreen::Login;
+        harn.app.relay = "https://relay.example.com".into();
+        harn.app.password = "s3cr3t!".into();
+        harn.app.show_password = false;
+        let _ = harn.pass_output();
+        let out = harn.pass_output();
+
+        // 1. Drag-select a substring inside Relay URL TextEdit, right-click, Copy, Cut, Select all, Paste.
+        let relay_rect = find_text_rect_in_shapes(&out.shapes, "https://relay.example.com")
+            .expect("relay TextEdit text");
+        let _ = drag_select(
+            &mut harn,
+            egui::pos2(relay_rect.left() + 1.0, relay_rect.center().y),
+            egui::pos2(relay_rect.left() + relay_rect.width() * 0.5, relay_rect.center().y),
+        );
+        let menu_out = right_click_menu_output(&mut harn, relay_rect.center());
+        let copy_btn = find_exact_text_rect_in_shapes(&menu_out.shapes, "Copy")
+            .expect("TextEdit context menu must include Copy");
+        let copy_out = click_pos_output(&mut harn, copy_btn.center());
+        let copied = copied_texts_from(&copy_out);
+        assert_eq!(copied.len(), 1, "expected 1 CopyText command: {copied:?}");
+        assert!(
+            copied[0].starts_with("https://") && copied[0].len() < "https://relay.example.com".len(),
+            "right-click Copy in TextEdit must preserve partial selection, got: {:?}",
+            copied[0]
+        );
+
+        // Select all -> Cut removes the entire relay string and copies it.
+        let menu_out2 = right_click_menu_output(&mut harn, relay_rect.center());
+        let sel_all = find_exact_text_rect_in_shapes(&menu_out2.shapes, "Select all")
+            .expect("TextEdit context menu must include Select all");
+        let _ = click_pos_output(&mut harn, sel_all.center());
+        let _ = harn.pass_output();
+        let menu_out3 = right_click_menu_output(&mut harn, relay_rect.center());
+        let cut_btn = find_exact_text_rect_in_shapes(&menu_out3.shapes, "Cut")
+            .expect("TextEdit context menu must include Cut");
+        let cut_out = click_pos_output(&mut harn, cut_btn.center());
+        assert_eq!(
+            copied_texts_from(&cut_out),
+            vec!["https://relay.example.com".to_string()]
+        );
+        assert!(harn.app.relay.is_empty(), "Cut must delete selected text");
+
+        // Paste emits ViewportCommand::RequestPaste.
+        let menu_out4 = right_click_menu_output(&mut harn, relay_rect.center());
+        let paste_btn = find_exact_text_rect_in_shapes(&menu_out4.shapes, "Paste")
+            .expect("TextEdit context menu must include Paste");
+        let paste_out = click_pos_output(&mut harn, paste_btn.center());
+        let paste_cmds = paste_out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default();
+        assert!(
+            paste_cmds.contains(&egui::ViewportCommand::RequestPaste),
+            "Paste menu item must emit RequestPaste: {paste_cmds:?}"
+        );
+
+        // 2. Masked password field blocks Copy; unmasked allows Copy.
+        let out_pw = harn.pass_output();
+        let pw_label = find_exact_text_rect_in_shapes(&out_pw.shapes, "Password")
+            .expect("Password label");
+        let pw_field_pos = egui::pos2(pw_label.left() + 40.0, pw_label.bottom() + 20.0);
+        let pw_menu = right_click_menu_output(&mut harn, pw_field_pos);
+        let pw_sel_all = find_exact_text_rect_in_shapes(&pw_menu.shapes, "Select all")
+            .expect("Password context menu must include Select all");
+        let _ = click_pos_output(&mut harn, pw_sel_all.center());
+        let _ = harn.pass_output();
+        let pw_menu2 = right_click_menu_output(&mut harn, pw_field_pos);
+        let pw_copy = find_exact_text_rect_in_shapes(&pw_menu2.shapes, "Copy")
+            .expect("Password context menu has disabled Copy item");
+        let pw_copy_out = click_pos_output(&mut harn, pw_copy.center());
+        assert!(
+            copied_texts_from(&pw_copy_out).is_empty(),
+            "masked password must NEVER copy plaintext"
+        );
+
+        harn.app.show_password = true;
+        let _ = harn.pass_output();
+        let pw_menu3 = right_click_menu_output(&mut harn, pw_field_pos);
+        let pw_sel_all2 = find_exact_text_rect_in_shapes(&pw_menu3.shapes, "Select all")
+            .expect("Unmasked password Select all");
+        let _ = click_pos_output(&mut harn, pw_sel_all2.center());
+        let _ = harn.pass_output();
+        let pw_menu4 = right_click_menu_output(&mut harn, pw_field_pos);
+        let pw_copy2 = find_exact_text_rect_in_shapes(&pw_menu4.shapes, "Copy")
+            .expect("Unmasked password Copy");
+        let pw_copy_out2 = click_pos_output(&mut harn, pw_copy2.center());
+        assert_eq!(
+            copied_texts_from(&pw_copy_out2),
+            vec!["s3cr3t!".to_string()]
+        );
+    }
+
+    #[test]
+    fn gui_readonly_file_preview_is_selectable_and_right_click_copyable_without_editing() {
+        let mut harn = Harness::new(1280.0, 800.0);
+        let node = harn.app.nodes[0].clone();
+        let fid = harn.app.open_files_tab(&node);
+        harn.app.shared.push(UiEvent::File {
+            session: fid,
+            file: super::model::LoadedFile {
+                path: "/var/log/app.log".into(),
+                text: "readonly-log-line-42".into(),
+                total_size: Some(512 * 1024),
+                read_only: true,
+                read_only_reason: Some("File exceeds 256 KiB.".into()),
+            },
+        });
+        let _ = harn.pass_output();
+        let out = harn.pass_output();
+
+        let ed_rect = find_text_rect_in_shapes(&out.shapes, "readonly-log-line-42")
+            .expect("read-only editor text must be visible");
+        let menu1 = right_click_menu_output(&mut harn, ed_rect.center());
+        let sel_all = find_exact_text_rect_in_shapes(&menu1.shapes, "Select all")
+            .expect("read-only editor must offer Select all");
+        let _ = click_pos_output(&mut harn, sel_all.center());
+        let _ = harn.pass_output();
+
+        let menu2 = right_click_menu_output(&mut harn, ed_rect.center());
+        let copy_btn = find_exact_text_rect_in_shapes(&menu2.shapes, "Copy")
+            .expect("read-only editor must offer Copy");
+        let copy_out = click_pos_output(&mut harn, copy_btn.center());
+        assert_eq!(
+            copied_texts_from(&copy_out),
+            vec!["readonly-log-line-42".to_string()]
+        );
+
+        // Typing into a read-only preview must not mutate the file buffer.
+        harn.pending_events.push(egui::Event::Text("mutated".into()));
+        let _ = harn.pass_output();
+        assert_eq!(
+            harn.active_files().editor.as_ref().unwrap().text,
+            "readonly-log-line-42"
+        );
+    }
+
+    #[test]
+    fn gui_closable_tab_context_menu_copies_tab_label() {
+        let mut harn = Harness::new(1280.0, 800.0);
+        let node = harn.app.nodes[0].clone(); // quant67
+        let tid = harn.app.open_terminal_tab(&node);
+        let _ = harn.pass_output();
+        let _ = harn.pass_output();
+
+        let tab_r = tab_item_rect(&harn.app.debug_layout, &format!("tab:{tid}"))
+            .expect("terminal tab rect");
+        let center = egui::pos2(tab_r[0] + tab_r[2] * 0.4, tab_r[1] + tab_r[3] * 0.5);
+        let menu_out = right_click_menu_output(&mut harn, center);
+        let copy_btn = find_exact_text_rect_in_shapes(&menu_out.shapes, "Copy")
+            .expect("closable tab context menu must include Copy");
+        assert!(
+            find_exact_text_rect_in_shapes(&menu_out.shapes, "Close tab").is_some(),
+            "closable tab context menu must keep Close tab"
+        );
+        let copy_out = click_pos_output(&mut harn, copy_btn.center());
+        assert_eq!(
+            copied_texts_from(&copy_out),
+            vec!["quant67".to_string()]
+        );
+    }
+
+    #[test]
+    fn gui_double_click_word_triple_click_line_and_elided_label_copy() {
+        let mut harn = Harness::new(980.0, 760.0);
+        harn.app.notice = "AlphaBeta GammaDelta Epsilon".into();
+        let long_id = "node_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        harn.app.nodes[0].id = long_id.into();
+        harn.app.selected_id = Some(long_id.into());
+        let _ = harn.pass_output();
+        let out = harn.pass_output();
+
+        // 1. Double-click selects a single word ("GammaDelta") and right-click copies it.
+        let banner_rect = find_text_rect_in_shapes(&out.shapes, "AlphaBeta GammaDelta")
+            .expect("notice banner must be visible");
+        let mid_word_pos = egui::pos2(
+            banner_rect.min.x + banner_rect.width() * 0.50,
+            banner_rect.center().y,
+        );
+        harn.pending_events
+            .push(egui::Event::PointerMoved(mid_word_pos));
+        let _ = harn.pass_output();
+        for _ in 0..2 {
+            harn.pending_events.push(egui::Event::PointerButton {
+                pos: mid_word_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            });
+            let _ = harn.pass_output();
+            harn.pending_events.push(egui::Event::PointerButton {
+                pos: mid_word_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            });
+            let _ = harn.pass_output();
+        }
+        assert_eq!(
+            harn.app.text_select.selected_text(),
+            "GammaDelta",
+            "double-click must select the clicked word"
+        );
+        let menu1 = right_click_menu_output(&mut harn, mid_word_pos);
+        let copy1 = find_exact_text_rect_in_shapes(&menu1.shapes, "Copy")
+            .expect("Copy menu after double-click");
+        let copy_out1 = click_pos_output(&mut harn, copy1.center());
+        assert_eq!(
+            copied_texts_from(&copy_out1),
+            vec!["GammaDelta".to_string()]
+        );
+
+        // 2. Triple-click selects the entire line.
+        // Advance time past double-click threshold before starting a fresh triple-click.
+        harn.time += 1.0;
+        let _ = harn.pass_output();
+        for _ in 0..3 {
+            harn.pending_events.push(egui::Event::PointerButton {
+                pos: mid_word_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            });
+            let _ = harn.pass_output();
+            harn.pending_events.push(egui::Event::PointerButton {
+                pos: mid_word_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::default(),
+            });
+            let _ = harn.pass_output();
+        }
+        assert_eq!(
+            harn.app.text_select.selected_text(),
+            "AlphaBeta GammaDelta Epsilon",
+            "triple-click must select the full line"
+        );
+
+        // 3. Direct right-click on a truncated/elided label copies the FULL un-elided text.
+        let details_rect = find_exact_text_rect_in_shapes(&out.shapes, "Details")
+            .expect("Details header must be visible");
+        let _ = click_pos_output(&mut harn, details_rect.center());
+        let _ = harn.pass_output();
+        let out_id = harn.pass_output();
+        let id_rect = find_text_rect_in_shapes(&out_id.shapes, long_id)
+            .expect("truncated Node ID must be rendered once Details is expanded");
+        let menu_id = right_click_menu_output(&mut harn, id_rect.center());
+        let copy_id = find_exact_text_rect_in_shapes(&menu_id.shapes, "Copy")
+            .expect("Copy menu on truncated Node ID");
+        let copy_id_out = click_pos_output(&mut harn, copy_id.center());
+        assert_eq!(
+            copied_texts_from(&copy_id_out),
+            vec![long_id.to_string()],
+            "right-clicking an elided label must copy the full un-elided string"
+        );
     }
 }

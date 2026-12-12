@@ -197,6 +197,7 @@ pub fn args_from_op(op: &Op) -> Value {
         Op::PtyInput {
             session_id,
             data_b64,
+            ..
         } => json!({
             "session_id": session_id,
             "bytes": (data_b64.len() / 4) * 3,

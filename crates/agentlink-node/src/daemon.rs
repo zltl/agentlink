@@ -1327,9 +1327,13 @@ async fn handle_env(
                     Op::PtyInput {
                         session_id,
                         data_b64,
+                        input_seq,
                     } => agentlink_core::util::b64_decode(data_b64)
                         .ok()
-                        .and_then(|bytes| pty.enqueue_write(session_id, bytes, &grantee).ok()),
+                        .and_then(|bytes| {
+                            pty.enqueue_write(session_id, bytes, *input_seq, &grantee)
+                                .ok()
+                        }),
                     Op::PtyResize {
                         session_id,
                         rows,
@@ -2436,6 +2440,7 @@ mod tests {
             stream: "stdout".into(),
             data_b64: agentlink_core::util::b64_encode(b"TOP_SECRET_E2E_STDOUT"),
             seq: 0,
+            pty_meta: None,
         });
         log.push(Envelope::End {
             request_id: req_id.clone(),

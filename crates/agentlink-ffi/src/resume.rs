@@ -351,6 +351,7 @@ mod tests {
             stream: "pty".into(),
             data_b64: "YQ==".into(),
             seq: 0,
+            pty_meta: None,
         });
         let end = log.push(Envelope::End {
             request_id: "req".into(),

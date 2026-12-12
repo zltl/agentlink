@@ -6,25 +6,29 @@
 //! session. The egui view is our own (the `egui_term` crate talks to a
 //! local PTY backend we cannot use here).
 //!
-//! Local-echo bookkeeping lives in [`super::term_local_echo`]. The shipped
-//! safe default **never paints** unconfirmed glyphs (no speculative overlay);
-//! the UI waits for remote echo. See that module’s privacy docs.
+//! Speculative local echo & rollback lives in [`super::term_local_echo`].
+//! Typed characters paint immediately into a separate overlay (soft preview
+//! tint + subtle underline on high RTT) and seamlessly hand off to the real
+//! remote grid cell as authoritative PTY output arrives.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use agentlink_core::{PtyChunkMeta, PtyModeState};
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color, NamedColor, Processor};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor};
 use eframe::egui::{
     self, Color32, Event as GuiEvent, ImeEvent, Key, PointerButton, Pos2, Rect, Vec2,
 };
 
-use super::term_local_echo::{self, SpeculativeEcho};
+use super::term_local_echo::{self, LocalEchoMode, SpeculativeEcho};
+use super::theme;
 
 /// Maximum decoded UTF-8 byte length accepted from OSC 52 when explicitly enabled.
 pub const OSC52_MAX_BYTES: usize = 64 * 1024;
@@ -38,9 +42,94 @@ const FONT_SIZE_STEP: f32 = 1.0;
 #[derive(Debug, Default)]
 pub struct TermOutput {
     pub writes: Vec<u8>,
+    pub input_seq: Option<u64>,
     pub resized: Option<(u16, u16)>,
     pub osc52_copied_chars: Option<usize>,
 }
+
+#[derive(Clone, Copy)]
+struct CachedBgRun {
+    start_col: usize,
+    end_col: usize,
+    color: Color32,
+}
+
+#[derive(Clone, Copy)]
+struct CachedLineRun {
+    start_col: usize,
+    end_col: usize,
+    color: Color32,
+}
+
+#[derive(Clone)]
+struct CachedTextRun {
+    start_col: usize,
+    fg: Color32,
+    bold: bool,
+    galley: Arc<egui::Galley>,
+}
+
+#[derive(Default, Clone)]
+struct CachedRow {
+    hash: u64,
+    valid: bool,
+    bg_runs: Vec<CachedBgRun>,
+    text_runs: Vec<CachedTextRun>,
+    ul_runs: Vec<CachedLineRun>,
+    st_runs: Vec<CachedLineRun>,
+}
+
+#[derive(Default)]
+struct GridRenderCache {
+    font_bits: u32,
+    ppp_bits: u32,
+    rows: u16,
+    cols: u16,
+    cell_w: f32,
+    cell_h: f32,
+    row_entries: Vec<CachedRow>,
+}
+
+impl GridRenderCache {
+    fn invalidate(&mut self) {
+        for r in &mut self.row_entries {
+            r.valid = false;
+        }
+    }
+
+    fn ensure_metrics(&mut self, ui: &egui::Ui, font_size: f32, rows: u16, cols: u16) -> (f32, f32) {
+        let font_bits = font_size.to_bits();
+        let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+        if self.font_bits != font_bits
+            || self.ppp_bits != ppp_bits
+            || self.cell_w <= 0.0
+            || self.cell_h <= 0.0
+        {
+            let font = egui::FontId::monospace(font_size);
+            let (w, h) = ui.fonts(|fonts| {
+                let galley = fonts.layout_no_wrap("W".to_owned(), font.clone(), Color32::WHITE);
+                let w = galley.size().x.max(4.0);
+                let h = galley.size().y.max(font.size * 1.25);
+                (w, h)
+            });
+            self.font_bits = font_bits;
+            self.ppp_bits = ppp_bits;
+            self.cell_w = w;
+            self.cell_h = h;
+            self.invalidate();
+        }
+        if self.rows != rows || self.cols != cols {
+            self.rows = rows;
+            self.cols = cols;
+            self.row_entries.resize_with(rows as usize, CachedRow::default);
+            self.invalidate();
+        }
+        (self.cell_w, self.cell_h)
+    }
+}
+
+const CURSOR_BLINK_HALF_PERIOD: Duration = Duration::from_millis(530);
+const CURSOR_SOLID_AFTER_ACTIVITY: Duration = Duration::from_millis(600);
 
 struct TermDims {
     cols: usize,
@@ -106,8 +195,16 @@ pub struct Emulator {
     /// GUI keystrokes already taken this frame (so show() does not double-read).
     keys_taken: bool,
     pending_gui_writes: Vec<u8>,
-    /// Local-echo expects (safe default: never painted; remote grid authoritative).
+    /// Speculative local echo & rollback engine.
     local_echo: SpeculativeEcho,
+    /// Per-row cached background, decoration, and shaped `Galley` runs.
+    render_cache: GridRenderCache,
+    /// Sub-line fractional wheel/trackpad scroll accumulator in points.
+    scroll_accum_px: f32,
+    /// True while dragging the terminal scrollbar thumb.
+    dragging_scrollbar: bool,
+    /// Last keyboard or remote PTY activity (keeps cursor solid while active).
+    last_activity: Instant,
 }
 
 impl Default for Emulator {
@@ -142,6 +239,10 @@ impl Emulator {
             keys_taken: false,
             pending_gui_writes: Vec::new(),
             local_echo: SpeculativeEcho::new(0),
+            render_cache: GridRenderCache::default(),
+            scroll_accum_px: 0.0,
+            dragging_scrollbar: false,
+            last_activity: Instant::now(),
         }
     }
 
@@ -151,6 +252,14 @@ impl Emulator {
 
     pub fn font_size(&self) -> f32 {
         self.font_size
+    }
+
+    /// Regain terminal focus after a tab-bar/chrome control (such as inline tab
+    /// rename) finishes on this frame, without forwarding the finishing key
+    /// (e.g. Enter / Escape) to the remote PTY.
+    pub fn refocus_after_chrome(&mut self) {
+        self.pending_refocus = true;
+        self.keys_taken = true;
     }
 
     fn apply_zoom(&mut self, zoom: ZoomAction) {
@@ -189,11 +298,32 @@ impl Emulator {
         self.local_echo.note_outbound(&self.term, bytes)
     }
 
+    /// Record outbound PTY bytes and return `(assigned_input_seq, overlay_changed)`.
+    pub fn note_local_echo_outbound_seq(&mut self, bytes: &[u8]) -> (Option<u64>, bool) {
+        self.local_echo.note_outbound_seq(&self.term, bytes)
+    }
+
+    /// Apply authoritative remote `termios` mode, `input_seq_ack`, and RTT.
+    pub fn apply_pty_meta(
+        &mut self,
+        mode_supported: bool,
+        mode: Option<PtyModeState>,
+        input_seq_ack: Option<u64>,
+        rtt_us: u64,
+    ) -> bool {
+        self.local_echo
+            .apply_remote_meta(mode_supported, mode, input_seq_ack, rtt_us)
+    }
+
+    pub fn set_local_echo_mode(&mut self, mode: LocalEchoMode) {
+        self.local_echo.set_policy(mode);
+    }
+
     pub fn reconcile_local_echo(&mut self) {
         self.local_echo.reconcile(&self.term, false);
     }
 
-    /// UI-frame tick: expire painted blanks / TTL without waiting on remote feed.
+    /// UI-frame tick: expire painted blanks / post-ACK rollback / TTL without waiting on remote feed.
     pub fn tick_local_echo(&mut self) -> bool {
         self.local_echo.tick(&self.term)
     }
@@ -208,7 +338,15 @@ impl Emulator {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
+        self.feed_with_meta(bytes, None);
+    }
+
+    pub fn feed_with_meta(&mut self, bytes: &[u8], meta: Option<PtyChunkMeta>) {
+        if let Some(meta) = meta {
+            self.local_echo.apply_chunk_meta(meta);
+        }
         if !bytes.is_empty() {
+            self.last_activity = Instant::now();
             self.parser.advance(&mut self.term, bytes);
             self.local_echo.reconcile(&self.term, true);
         }
@@ -259,7 +397,8 @@ impl Emulator {
             cols: cols as usize,
             rows: rows as usize,
         });
-        // Grid geometry changed — drop overlay rather than misplace glyphs.
+        // Grid geometry changed — invalidate row cache and drop overlay.
+        self.render_cache.invalidate();
         self.local_echo.clear();
         true
     }
@@ -670,21 +809,21 @@ impl Emulator {
     pub fn show(&mut self, ui: &mut egui::Ui) -> TermOutput {
         let mut out = TermOutput {
             writes: self.take_writes(),
+            input_seq: None,
             resized: None,
             osc52_copied_chars: None,
         };
         let font = egui::FontId::monospace(self.font_size);
-        let (cell_w, cell_h) = ui.fonts(|fonts| {
-            let galley = fonts.layout_no_wrap("W".to_owned(), font.clone(), Color32::WHITE);
-            let w = galley.size().x.max(7.0);
-            let h = galley.size().y.max(font.size * 1.25);
-            (w, h)
-        });
+        let (cell_w, cell_h) =
+            self.render_cache
+                .ensure_metrics(ui, self.font_size, self.rows, self.cols);
         let avail = ui.available_size();
         let cols = ((avail.x / cell_w).floor() as u16).clamp(8, 400);
         let rows = ((avail.y / cell_h).floor() as u16).clamp(4, 200);
         if self.resize(rows, cols) {
             out.resized = Some((rows, cols));
+            self.render_cache
+                .ensure_metrics(ui, self.font_size, self.rows, self.cols);
         }
 
         let desired = Vec2::new(cols as f32 * cell_w, rows as f32 * cell_h);
@@ -720,7 +859,7 @@ impl Emulator {
             self.ime_preedit.clear();
         }
 
-        // Right-click Copy/Paste context menu (and font zoom controls).
+        // Right-click Copy/Paste context menu (and font zoom / local-echo info).
         response.context_menu(|menu_ui| {
             let sel = self.selection_text();
             if menu_ui
@@ -761,524 +900,20 @@ impl Emulator {
                 self.pending_refocus = true;
                 menu_ui.close_menu();
             }
+            menu_ui.separator();
+            let rtt_text = match self.local_echo.rtt_ms() {
+                Some(ms) => format!(
+                    "Echo: {} · {} ms",
+                    self.local_echo.policy().label(),
+                    ms
+                ),
+                None => format!("Echo: {}", self.local_echo.policy().label()),
+            };
+            menu_ui.label(theme::muted_text(rtt_text));
         });
 
-        // Scrollback and pointer selection run BEFORE `renderable_content()` so
-        // drags, double-clicks, triple-clicks, and click-clears paint in the very same frame.
-        if response.hovered() {
-            let scroll = ui.input(|i| i.raw_scroll_delta.y);
-            if scroll > 0.5 {
-                self.term
-                    .scroll_display(Scroll::Delta(scroll as i32 / 20 + 1));
-            } else if scroll < -0.5 {
-                self.term
-                    .scroll_display(Scroll::Delta(scroll as i32 / 20 - 1));
-            }
-        }
-
-        let grid_display_offset = self.term.grid().display_offset();
-        let to_point = |pos: Pos2| -> Point {
-            let col = ((pos.x - rect.min.x) / cell_w)
-                .floor()
-                .clamp(0.0, (cols - 1) as f32) as usize;
-            let row = ((pos.y - rect.min.y) / cell_h)
-                .floor()
-                .clamp(0.0, (rows - 1) as f32) as i32;
-            let line = Line(row - grid_display_offset as i32);
-            Point::new(line, Column(col))
-        };
-
-        let drag_started = response.drag_started_by(PointerButton::Primary);
-        let dragged = response.dragged_by(PointerButton::Primary);
-        let drag_stopped = response.drag_stopped();
-
-        if drag_started {
-            let origin = ui
-                .input(|i| i.pointer.press_origin())
-                .or_else(|| response.interact_pointer_pos());
-            if let Some(start_pos) = origin {
-                let mut sel =
-                    Selection::new(SelectionType::Simple, to_point(start_pos), Side::Left);
-                if let Some(cur_pos) = response.interact_pointer_pos() {
-                    sel.update(to_point(cur_pos), Side::Right);
-                }
-                sel.include_all();
-                self.term.selection = Some(sel);
-                self.selecting = true;
-                ui.ctx().request_repaint();
-            }
-        } else if self.selecting && dragged {
-            if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(sel) = self.term.selection.as_mut() {
-                    sel.update(to_point(pos), Side::Right);
-                    sel.include_all();
-                    ui.ctx().request_repaint();
-                }
-            }
-        }
-        if drag_stopped && self.selecting {
-            if let Some(pos) = response.interact_pointer_pos() {
-                if let Some(sel) = self.term.selection.as_mut() {
-                    sel.update(to_point(pos), Side::Right);
-                    sel.include_all();
-                }
-            }
-            self.selecting = false;
-            ui.ctx().request_repaint();
-        }
-        let double_clicked = response.double_clicked_by(PointerButton::Primary);
-        let triple_clicked = response.triple_clicked_by(PointerButton::Primary);
-        if primary_click_clears_selection(
-            response.clicked_by(PointerButton::Primary),
-            dragged || drag_started || drag_stopped,
-            double_clicked || triple_clicked,
-        ) {
-            if self.term.selection.take().is_some() {
-                ui.ctx().request_repaint();
-            }
-        }
-        if triple_clicked {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let point = to_point(pos);
-                self.term.selection =
-                    Some(Selection::new(SelectionType::Lines, point, Side::Left));
-                ui.ctx().request_repaint();
-            }
-        } else if double_clicked {
-            if let Some(pos) = response.interact_pointer_pos() {
-                let point = to_point(pos);
-                self.term.selection =
-                    Some(Selection::new(SelectionType::Semantic, point, Side::Left));
-                ui.ctx().request_repaint();
-            }
-        }
-
-        let painter = ui.painter_at(rect);
-        let default_bg = palette_bg();
-        painter.rect_filled(rect, 0.0, default_bg);
-
-        let history_lines = self.term.history_size();
-        let display_offset;
-        let cursor_point;
-        let cursor_hidden;
-        {
-            let content = self.term.renderable_content();
-            display_offset = content.display_offset;
-            cursor_point = content.cursor.point;
-            cursor_hidden = matches!(
-                content.cursor.shape,
-                alacritty_terminal::vte::ansi::CursorShape::Hidden
-            );
-            let selection = content.selection;
-            let show_cursor = self.focused && !cursor_hidden;
-
-            struct BgRun {
-                row: i32,
-                start_col: usize,
-                end_col: usize,
-                color: Color32,
-            }
-            struct LineRun {
-                row: i32,
-                start_col: usize,
-                end_col: usize,
-                color: Color32,
-            }
-            struct TextRun {
-                row: i32,
-                start_col: usize,
-                next_col: usize,
-                fg: Color32,
-                bold: bool,
-                italic: bool,
-                text: String,
-            }
-
-            let mut bg_run: Option<BgRun> = None;
-            let mut ul_run: Option<LineRun> = None;
-            let mut st_run: Option<LineRun> = None;
-            let mut text_run: Option<TextRun> = None;
-
-            let flush_bg = |run: &mut Option<BgRun>| {
-                if let Some(r) = run.take() {
-                    let run_rect = Rect::from_min_size(
-                        Pos2::new(
-                            rect.min.x + r.start_col as f32 * cell_w,
-                            rect.min.y + r.row as f32 * cell_h,
-                        ),
-                        Vec2::new((r.end_col - r.start_col) as f32 * cell_w, cell_h),
-                    );
-                    painter.rect_filled(run_rect, 0.0, r.color);
-                }
-            };
-            let flush_line = |run: &mut Option<LineRun>, y_offset: f32| {
-                if let Some(r) = run.take() {
-                    let y = rect.min.y + r.row as f32 * cell_h + y_offset;
-                    let x0 = rect.min.x + r.start_col as f32 * cell_w;
-                    let x1 = rect.min.x + r.end_col as f32 * cell_w;
-                    painter.line_segment(
-                        [Pos2::new(x0, y), Pos2::new(x1, y)],
-                        egui::Stroke::new(1.0_f32, r.color),
-                    );
-                }
-            };
-            let flush_text = |run: &mut Option<TextRun>| {
-                if let Some(r) = run.take() {
-                    let leading_spaces = r.text.bytes().take_while(|&b| b == b' ').count();
-                    let trimmed = r.text[leading_spaces..].trim_end_matches(' ');
-                    if !trimmed.is_empty() {
-                        let start_col = r.start_col + leading_spaces;
-                        paint_styled_run(
-                            ui,
-                            &painter,
-                            rect,
-                            r.row,
-                            start_col,
-                            cell_w,
-                            cell_h,
-                            &font,
-                            trimmed,
-                            r.fg,
-                            r.bold,
-                            r.italic,
-                        );
-                    }
-                }
-            };
-
-            let underline_y = cell_h - 2.0;
-            let strikeout_y = cell_h * 0.52;
-
-            for indexed in content.display_iter {
-                if indexed.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    continue;
-                }
-                let row = (indexed.point.line + display_offset as i32).0;
-                let col = indexed.point.column.0;
-                if row < 0 || row as usize >= rows as usize || col >= cols as usize {
-                    continue;
-                }
-                let flags = indexed.cell.flags;
-                let wide = flags.contains(Flags::WIDE_CHAR);
-                let width_cells: usize = if wide { 2 } else { 1 };
-                let end_col = (col + width_cells).min(cols as usize);
-
-                let bold = flags.contains(Flags::BOLD);
-                let italic = flags.contains(Flags::ITALIC);
-                let dim = flags.contains(Flags::DIM);
-                let selected = selection.is_some_and(|s| {
-                    s.contains(indexed.point)
-                        || (wide
-                            && s.contains(Point::new(indexed.point.line, indexed.point.column + 1)))
-                });
-                let raw_fg = if bold && !dim && !selected {
-                    resolve_bold_color(indexed.cell.fg)
-                } else {
-                    resolve_color(indexed.cell.fg, true)
-                };
-                let mut fg = raw_fg;
-                let mut bg = resolve_color(indexed.cell.bg, false);
-                if flags.contains(Flags::INVERSE) {
-                    std::mem::swap(&mut fg, &mut bg);
-                }
-                if selected {
-                    bg = selection_bg();
-                    fg = Color32::WHITE;
-                }
-                if dim && !selected {
-                    fg = Color32::from_rgb(
-                        (fg.r() as u16 * 2 / 3) as u8,
-                        (fg.g() as u16 * 2 / 3) as u8,
-                        (fg.b() as u16 * 2 / 3) as u8,
-                    );
-                }
-
-                // Backgrounds: paint selected cells individually (preserving per-cell
-                // selection rects) and merge contiguous non-default bg runs.
-                if selected {
-                    flush_bg(&mut bg_run);
-                    let cell_rect = Rect::from_min_size(
-                        Pos2::new(
-                            rect.min.x + col as f32 * cell_w,
-                            rect.min.y + row as f32 * cell_h,
-                        ),
-                        Vec2::new(cell_w * width_cells as f32, cell_h),
-                    );
-                    painter.rect_filled(cell_rect, 0.0, bg);
-                } else if bg != default_bg {
-                    match bg_run.as_mut() {
-                        Some(r) if r.row == row && r.end_col == col && r.color == bg => {
-                            r.end_col = end_col;
-                        }
-                        _ => {
-                            flush_bg(&mut bg_run);
-                            bg_run = Some(BgRun {
-                                row,
-                                start_col: col,
-                                end_col,
-                                color: bg,
-                            });
-                        }
-                    }
-                } else {
-                    flush_bg(&mut bg_run);
-                }
-
-                // Underline runs (including on spaces / hidden cells).
-                if flags.intersects(Flags::ALL_UNDERLINES) {
-                    match ul_run.as_mut() {
-                        Some(r) if r.row == row && r.end_col == col && r.color == fg => {
-                            r.end_col = end_col;
-                        }
-                        _ => {
-                            flush_line(&mut ul_run, underline_y);
-                            ul_run = Some(LineRun {
-                                row,
-                                start_col: col,
-                                end_col,
-                                color: fg,
-                            });
-                        }
-                    }
-                } else {
-                    flush_line(&mut ul_run, underline_y);
-                }
-
-                // Strikeout runs.
-                if flags.contains(Flags::STRIKEOUT) {
-                    match st_run.as_mut() {
-                        Some(r) if r.row == row && r.end_col == col && r.color == fg => {
-                            r.end_col = end_col;
-                        }
-                        _ => {
-                            flush_line(&mut st_run, strikeout_y);
-                            st_run = Some(LineRun {
-                                row,
-                                start_col: col,
-                                end_col,
-                                color: fg,
-                            });
-                        }
-                    }
-                } else {
-                    flush_line(&mut st_run, strikeout_y);
-                }
-
-                if flags.contains(Flags::HIDDEN) {
-                    flush_text(&mut text_run);
-                    continue;
-                }
-
-                let ch = indexed.cell.c;
-                let zw = indexed.cell.zerowidth();
-                let has_zw = zw.is_some_and(|s| !s.is_empty());
-                let is_blank = ch == ' ' || ch == '\0';
-
-                if is_blank && !has_zw {
-                    if let Some(r) = text_run.as_mut() {
-                        if r.row == row
-                            && r.next_col == col
-                            && r.fg == fg
-                            && r.bold == bold
-                            && r.italic == italic
-                        {
-                            r.text.push(' ');
-                            r.next_col = end_col;
-                        } else {
-                            flush_text(&mut text_run);
-                        }
-                    }
-                } else if !wide && !has_zw && ch.is_ascii_graphic() {
-                    match text_run.as_mut() {
-                        Some(r)
-                            if r.row == row
-                                && r.next_col == col
-                                && r.fg == fg
-                                && r.bold == bold
-                                && r.italic == italic =>
-                        {
-                            r.text.push(ch);
-                            r.next_col = end_col;
-                        }
-                        _ => {
-                            flush_text(&mut text_run);
-                            let mut text = String::with_capacity(16);
-                            text.push(ch);
-                            text_run = Some(TextRun {
-                                row,
-                                start_col: col,
-                                next_col: end_col,
-                                fg,
-                                bold,
-                                italic,
-                                text,
-                            });
-                        }
-                    }
-                } else {
-                    // Wide CJK, non-ASCII, or combining-mark cells anchor at their exact column.
-                    flush_text(&mut text_run);
-                    let mut cell_text = String::with_capacity(4);
-                    cell_text.push(if ch == '\0' { ' ' } else { ch });
-                    if let Some(marks) = zw {
-                        for &m in marks {
-                            cell_text.push(m);
-                        }
-                    }
-                    paint_styled_run(
-                        ui,
-                        &painter,
-                        rect,
-                        row,
-                        col,
-                        cell_w,
-                        cell_h,
-                        &font,
-                        &cell_text,
-                        fg,
-                        bold,
-                        italic,
-                    );
-                }
-            }
-
-            flush_bg(&mut bg_run);
-            flush_line(&mut ul_run, underline_y);
-            flush_line(&mut st_run, strikeout_y);
-            flush_text(&mut text_run);
-
-            if show_cursor {
-                let row = (Line(cursor_point.line.0 + display_offset as i32)).0;
-                let col = cursor_point.column.0;
-                if row >= 0 && (row as usize) < rows as usize && col < cols as usize {
-                    let cursor_rect = Rect::from_min_size(
-                        Pos2::new(
-                            rect.min.x + col as f32 * cell_w,
-                            rect.min.y + row as f32 * cell_h,
-                        ),
-                        Vec2::new(2.0, cell_h),
-                    );
-                    painter.rect_filled(cursor_rect, 0.0, Color32::from_rgb(0xE6, 0xE6, 0xE6));
-                }
-            }
-        } // drop renderable_content before mutating the term
-
-        // Scrollbar indicator when scrollback history is available.
-        if let Some((track_rect, thumb_rect)) =
-            scrollbar_thumb_rect(rect, history_lines, rows as usize, display_offset)
-        {
-            if display_offset > 0 {
-                painter.rect_filled(
-                    track_rect,
-                    3.0,
-                    Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0x14),
-                );
-            }
-            let thumb_color = if display_offset > 0 {
-                Color32::from_rgba_unmultiplied(0xC8, 0xCC, 0xD8, 0xB0)
-            } else {
-                Color32::from_rgba_unmultiplied(0x9A, 0x9F, 0xAE, 0x55)
-            };
-            painter.rect_filled(thumb_rect, 3.0, thumb_color);
-        }
-
-        // Active expiry even when the remote is silent (E1b — no feed required).
-        if self.tick_local_echo() {
-            ui.ctx().request_repaint();
-        }
-
-        // Speculative local echo: faint overlay on top of remote cells. Never
-        // mutates the alacritty grid; confirmed glyphs are cleared in reconcile.
-        {
-            let overlay = self.local_echo.overlay_cells(&self.term);
-            let faint = term_local_echo::faint_fg();
-            for cell in overlay {
-                let cell_rect = Rect::from_min_size(
-                    Pos2::new(
-                        rect.min.x + cell.col as f32 * cell_w,
-                        rect.min.y + cell.row as f32 * cell_h,
-                    ),
-                    Vec2::new(cell_w * cell.cells as f32, cell_h),
-                );
-                painter.text(
-                    cell_rect.min + Vec2::new(0.0, (cell_h - font.size) * 0.2),
-                    egui::Align2::LEFT_TOP,
-                    cell.ch,
-                    font.clone(),
-                    faint,
-                );
-            }
-            if let Some((row, col)) = self.local_echo.speculative_cursor(&self.term) {
-                if self.focused && row < rows as usize && col < cols as usize {
-                    let cursor_rect = Rect::from_min_size(
-                        Pos2::new(
-                            rect.min.x + col as f32 * cell_w,
-                            rect.min.y + row as f32 * cell_h,
-                        ),
-                        Vec2::new(2.0, cell_h),
-                    );
-                    painter.rect_filled(
-                        cursor_rect,
-                        0.0,
-                        Color32::from_rgba_unmultiplied(0xE6, 0xE6, 0xE6, 0x90),
-                    );
-                }
-            }
-        }
-
-        if self.focused {
-            let (row, col) = self.cursor_pos();
-            let preedit_galley = if !self.ime_preedit.is_empty() {
-                // IME preedit stays a separate tint; never mixed into speculative echo.
-                self.local_echo.clear();
-                Some(ui.fonts(|fonts| {
-                    fonts.layout_no_wrap(
-                        self.ime_preedit.clone(),
-                        font.clone(),
-                        Color32::from_rgb(0xE6, 0xE8, 0xFF),
-                    )
-                }))
-            } else {
-                None
-            };
-            let preedit_w = preedit_galley
-                .as_ref()
-                .map(|g| g.size().x.max(cell_w))
-                .unwrap_or(cell_w);
-            let (preedit_rect, cursor_rect) = clamped_ime_rects(
-                rect,
-                row,
-                col,
-                rows as usize,
-                cols as usize,
-                cell_w,
-                cell_h,
-                preedit_w,
-            );
-            if let Some(galley) = preedit_galley {
-                let preedit_bg = Color32::from_rgb(0x1E, 0x20, 0x30);
-                let preedit_fg = Color32::from_rgb(0xE6, 0xE8, 0xFF);
-                let preedit_ul = Color32::from_rgb(0x9C, 0xA8, 0xFF);
-                painter.rect_filled(preedit_rect, 2.0, preedit_bg);
-                painter.galley(
-                    preedit_rect.min + Vec2::new(0.0, (cell_h - font.size) * 0.2),
-                    galley,
-                    preedit_fg,
-                );
-                let ul_y = preedit_rect.max.y - 1.5;
-                painter.line_segment(
-                    [
-                        Pos2::new(preedit_rect.min.x, ul_y),
-                        Pos2::new(preedit_rect.max.x, ul_y),
-                    ],
-                    egui::Stroke::new(1.5_f32, preedit_ul),
-                );
-            }
-            ui.ctx().output_mut(|o| {
-                o.ime = Some(egui::output::IMEOutput { rect, cursor_rect });
-            });
-        }
-
+        // 1. Collect GUI keyboard/paste input BEFORE painting so speculative
+        // local echo paints on frame 0 (zero extra frame delay).
         let mut gui_writes: Vec<u8> = Vec::new();
         if (response.has_focus() || self.focused) && !self.keys_taken {
             let events = ui.input(|i| i.events.clone());
@@ -1311,19 +946,801 @@ impl Emulator {
         gui_writes.extend(std::mem::take(&mut self.pending_gui_writes));
         self.keys_taken = false;
 
-        // Speculative echo is local paint only — GUI bytes still go to the remote
-        // PTY exactly once (no duplication, no auth change). Host PtyWrite replies
-        // are excluded so DA/DSR answers never enter the overlay.
+        // 2. Smooth sub-line wheel scrollback (or arrow keys in alt-screen) and
+        // interactive scrollbar dragging BEFORE rendering.
+        let history_lines = self.term.history_size();
+        let scroll_hit_zone = if history_lines > 0 && rect.width() >= 24.0 {
+            Some(Rect::from_min_max(
+                Pos2::new(rect.max.x - 14.0, rect.min.y),
+                rect.max,
+            ))
+        } else {
+            None
+        };
+        let drag_started = response.drag_started_by(PointerButton::Primary);
+        let dragged = response.dragged_by(PointerButton::Primary);
+        let drag_stopped = response.drag_stopped();
+        let press_origin = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| response.interact_pointer_pos());
+        let pointer_on_scrollbar = scroll_hit_zone.is_some_and(|zone| {
+            press_origin.is_some_and(|p| zone.contains(p))
+        });
+
+        if (drag_started || response.clicked_by(PointerButton::Primary)) && pointer_on_scrollbar {
+            self.dragging_scrollbar = drag_started || dragged;
+            if let Some(pos) = response.interact_pointer_pos().or(press_origin) {
+                let ratio = ((pos.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
+                let target_offset = ((1.0 - ratio) * history_lines as f32).round() as usize;
+                let cur = self.term.grid().display_offset();
+                let delta = target_offset as i32 - cur as i32;
+                if delta != 0 {
+                    self.term.scroll_display(Scroll::Delta(delta));
+                    ui.ctx().request_repaint();
+                }
+            }
+        } else if self.dragging_scrollbar && dragged {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let ratio = ((pos.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
+                let target_offset = ((1.0 - ratio) * history_lines as f32).round() as usize;
+                let cur = self.term.grid().display_offset();
+                let delta = target_offset as i32 - cur as i32;
+                if delta != 0 {
+                    self.term.scroll_display(Scroll::Delta(delta));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        if drag_stopped {
+            self.dragging_scrollbar = false;
+        }
+
+        if response.hovered() && !self.dragging_scrollbar {
+            let (smooth_y, raw_y) = ui.input(|i| (i.smooth_scroll_delta.y, i.raw_scroll_delta.y));
+            let delta_y = if smooth_y.abs() > 0.01 { smooth_y } else { raw_y };
+            if delta_y.abs() > 0.01 {
+                self.scroll_accum_px += delta_y;
+                let step = (cell_h * 0.85).max(8.0);
+                let lines = (self.scroll_accum_px / step).trunc() as i32;
+                if lines != 0 {
+                    self.scroll_accum_px -= lines as f32 * step;
+                    if self.term.mode().contains(TermMode::ALT_SCREEN) {
+                        let key = if lines > 0 { "up" } else { "down" };
+                        let count = lines.unsigned_abs().min(5);
+                        if let Some(seq) = Self::encode_key(key, false, false, false, self.app_cursor()) {
+                            for _ in 0..count {
+                                gui_writes.extend_from_slice(&seq);
+                            }
+                        }
+                    } else {
+                        self.term.scroll_display(Scroll::Delta(lines));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+        }
+
+        // Apply outbound GUI writes to rollback/local-echo BEFORE painting this frame.
         if !gui_writes.is_empty() {
             if self.term.grid().display_offset() > 0 {
                 self.term.scroll_display(Scroll::Bottom);
-                ui.ctx().request_repaint();
             }
-            let painted = self.note_local_echo_outbound(&gui_writes);
-            if painted {
-                ui.ctx().request_repaint();
-            }
+            self.last_activity = Instant::now();
+            let (seq, _changed) = self.note_local_echo_outbound_seq(&gui_writes);
+            out.input_seq = seq;
             out.writes.extend(gui_writes);
+        }
+
+        // 3. Pointer text selection (skipped while dragging the scrollbar).
+        let grid_display_offset = self.term.grid().display_offset();
+        let to_point = |pos: Pos2| -> Point {
+            let col = ((pos.x - rect.min.x) / cell_w)
+                .floor()
+                .clamp(0.0, (cols - 1) as f32) as usize;
+            let row = ((pos.y - rect.min.y) / cell_h)
+                .floor()
+                .clamp(0.0, (rows - 1) as f32) as i32;
+            let line = Line(row - grid_display_offset as i32);
+            Point::new(line, Column(col))
+        };
+
+        if !self.dragging_scrollbar && !pointer_on_scrollbar {
+            if drag_started {
+                if let Some(start_pos) = press_origin {
+                    let mut sel =
+                        Selection::new(SelectionType::Simple, to_point(start_pos), Side::Left);
+                    if let Some(cur_pos) = response.interact_pointer_pos() {
+                        sel.update(to_point(cur_pos), Side::Right);
+                    }
+                    sel.include_all();
+                    self.term.selection = Some(sel);
+                    self.selecting = true;
+                    ui.ctx().request_repaint();
+                }
+            } else if self.selecting && dragged {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    if let Some(sel) = self.term.selection.as_mut() {
+                        sel.update(to_point(pos), Side::Right);
+                        sel.include_all();
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+            if drag_stopped && self.selecting {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    if let Some(sel) = self.term.selection.as_mut() {
+                        sel.update(to_point(pos), Side::Right);
+                        sel.include_all();
+                    }
+                }
+                self.selecting = false;
+                ui.ctx().request_repaint();
+            }
+            let double_clicked = response.double_clicked_by(PointerButton::Primary);
+            let triple_clicked = response.triple_clicked_by(PointerButton::Primary);
+            if primary_click_clears_selection(
+                response.clicked_by(PointerButton::Primary),
+                dragged || drag_started || drag_stopped,
+                double_clicked || triple_clicked,
+            ) {
+                if self.term.selection.take().is_some() {
+                    ui.ctx().request_repaint();
+                }
+            }
+            if triple_clicked {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let point = to_point(pos);
+                    self.term.selection =
+                        Some(Selection::new(SelectionType::Lines, point, Side::Left));
+                    ui.ctx().request_repaint();
+                }
+            } else if double_clicked {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    let point = to_point(pos);
+                    self.term.selection =
+                        Some(Selection::new(SelectionType::Semantic, point, Side::Left));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+
+        // Active rollback/TTL expiry before painting overlay.
+        if self.tick_local_echo() {
+            ui.ctx().request_repaint();
+        }
+
+        let painter = ui.painter_at(rect);
+        let default_bg = palette_bg();
+        painter.rect_filled(rect, 0.0, default_bg);
+
+        let rows_usize = rows as usize;
+        let cols_usize = cols as usize;
+        let display_offset;
+        let cursor_point;
+        let cursor_shape;
+        {
+            let content = self.term.renderable_content();
+            display_offset = content.display_offset;
+            cursor_point = content.cursor.point;
+            cursor_shape = content.cursor.shape;
+            let selection = content.selection;
+
+            // Group cells by viewport row and compute a fast FNV-1a content hash per row
+            // so unchanged rows reuse their cached `Arc<egui::Galley>` runs with zero shaping.
+            #[derive(Clone)]
+            struct CellSample {
+                col: usize,
+                end_col: usize,
+                ch: char,
+                zw: Option<Vec<char>>,
+                fg: Color32,
+                bg: Color32,
+                bold: bool,
+                italic: bool,
+                underline: bool,
+                strikeout: bool,
+                hidden: bool,
+                selected: bool,
+                wide: bool,
+            }
+
+            let mut row_hashes = vec![0xcbf2_9ce4_8422_2325_u64; rows_usize];
+            let mut row_cells: Vec<Vec<CellSample>> = (0..rows_usize).map(|_| Vec::new()).collect();
+
+            for indexed in content.display_iter {
+                if indexed.cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    continue;
+                }
+                let row = (indexed.point.line + display_offset as i32).0;
+                let col = indexed.point.column.0;
+                if row < 0 || row as usize >= rows_usize || col >= cols_usize {
+                    continue;
+                }
+                let r_idx = row as usize;
+                let flags = indexed.cell.flags;
+                let wide = flags.contains(Flags::WIDE_CHAR);
+                let width_cells: usize = if wide { 2 } else { 1 };
+                let end_col = (col + width_cells).min(cols_usize);
+
+                let bold = flags.contains(Flags::BOLD);
+                let italic = flags.contains(Flags::ITALIC);
+                let dim = flags.contains(Flags::DIM);
+                let selected = selection.is_some_and(|s| {
+                    s.contains(indexed.point)
+                        || (wide
+                            && s.contains(Point::new(indexed.point.line, indexed.point.column + 1)))
+                });
+                let raw_fg = if bold && !dim && !selected {
+                    resolve_bold_color(indexed.cell.fg)
+                } else {
+                    resolve_color(indexed.cell.fg, true)
+                };
+                let mut fg = raw_fg;
+                let mut bg = resolve_color(indexed.cell.bg, false);
+                if flags.contains(Flags::INVERSE) {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if selected {
+                    bg = selection_bg();
+                    fg = Color32::WHITE;
+                }
+                if dim && !selected {
+                    fg = Color32::from_rgb(
+                        (fg.r() as u16 * 2 / 3) as u8,
+                        (fg.g() as u16 * 2 / 3) as u8,
+                        (fg.b() as u16 * 2 / 3) as u8,
+                    );
+                }
+                let underline = flags.intersects(Flags::ALL_UNDERLINES);
+                let strikeout = flags.contains(Flags::STRIKEOUT);
+                let hidden = flags.contains(Flags::HIDDEN);
+                let ch = indexed.cell.c;
+                let zw_slice = indexed.cell.zerowidth();
+
+                // Skip hashing/storing completely blank default cells.
+                let is_default_blank = (ch == ' ' || ch == '\0')
+                    && zw_slice.is_none_or(|s| s.is_empty())
+                    && !selected
+                    && bg == default_bg
+                    && !underline
+                    && !strikeout;
+                if is_default_blank {
+                    continue;
+                }
+
+                let mut h = row_hashes[r_idx];
+                h = fnv_mix(h, col as u64);
+                h = fnv_mix(h, ch as u64);
+                h = fnv_mix(h, u32::from_le_bytes(fg.to_array()) as u64);
+                h = fnv_mix(h, u32::from_le_bytes(bg.to_array()) as u64);
+                let style_bits = (bold as u64)
+                    | ((italic as u64) << 1)
+                    | ((underline as u64) << 2)
+                    | ((strikeout as u64) << 3)
+                    | ((hidden as u64) << 4)
+                    | ((selected as u64) << 5)
+                    | ((wide as u64) << 6);
+                h = fnv_mix(h, style_bits);
+                let zw = if let Some(marks) = zw_slice {
+                    if marks.is_empty() {
+                        None
+                    } else {
+                        for &m in marks {
+                            h = fnv_mix(h, m as u64);
+                        }
+                        Some(marks.to_vec())
+                    }
+                } else {
+                    None
+                };
+                row_hashes[r_idx] = h;
+                row_cells[r_idx].push(CellSample {
+                    col,
+                    end_col,
+                    ch,
+                    zw,
+                    fg,
+                    bg,
+                    bold,
+                    italic,
+                    underline,
+                    strikeout,
+                    hidden,
+                    selected,
+                    wide,
+                });
+            }
+
+            // Rebuild only dirty rows whose hash changed.
+            for r_idx in 0..rows_usize {
+                let hash = row_hashes[r_idx];
+                let entry = &mut self.render_cache.row_entries[r_idx];
+                if entry.valid && entry.hash == hash {
+                    continue;
+                }
+                entry.hash = hash;
+                entry.valid = true;
+                entry.bg_runs.clear();
+                entry.text_runs.clear();
+                entry.ul_runs.clear();
+                entry.st_runs.clear();
+
+                struct PendingTextRun {
+                    start_col: usize,
+                    next_col: usize,
+                    fg: Color32,
+                    bold: bool,
+                    italic: bool,
+                    text: String,
+                }
+                let mut bg_run: Option<CachedBgRun> = None;
+                let mut ul_run: Option<CachedLineRun> = None;
+                let mut st_run: Option<CachedLineRun> = None;
+                let mut text_run: Option<PendingTextRun> = None;
+
+                let flush_text = |run: &mut Option<PendingTextRun>,
+                                  out_runs: &mut Vec<CachedTextRun>| {
+                    if let Some(r) = run.take() {
+                        let leading = r.text.bytes().take_while(|&b| b == b' ').count();
+                        let trimmed = r.text[leading..].trim_end_matches(' ');
+                        if !trimmed.is_empty() {
+                            let galley = shape_styled_run(ui, &font, trimmed, r.fg, r.italic);
+                            out_runs.push(CachedTextRun {
+                                start_col: r.start_col + leading,
+                                fg: r.fg,
+                                bold: r.bold,
+                                galley,
+                            });
+                        }
+                    }
+                };
+
+                for cell in &row_cells[r_idx] {
+                    // Backgrounds (selected cells kept per-cell for crisp highlight geometry).
+                    if cell.selected {
+                        if let Some(r) = bg_run.take() {
+                            entry.bg_runs.push(r);
+                        }
+                        entry.bg_runs.push(CachedBgRun {
+                            start_col: cell.col,
+                            end_col: cell.end_col,
+                            color: cell.bg,
+                        });
+                    } else if cell.bg != default_bg {
+                        match bg_run.as_mut() {
+                            Some(r) if r.end_col == cell.col && r.color == cell.bg => {
+                                r.end_col = cell.end_col;
+                            }
+                            _ => {
+                                if let Some(r) = bg_run.take() {
+                                    entry.bg_runs.push(r);
+                                }
+                                bg_run = Some(CachedBgRun {
+                                    start_col: cell.col,
+                                    end_col: cell.end_col,
+                                    color: cell.bg,
+                                });
+                            }
+                        }
+                    } else if let Some(r) = bg_run.take() {
+                        entry.bg_runs.push(r);
+                    }
+
+                    // Underlines.
+                    if cell.underline {
+                        match ul_run.as_mut() {
+                            Some(r) if r.end_col == cell.col && r.color == cell.fg => {
+                                r.end_col = cell.end_col;
+                            }
+                            _ => {
+                                if let Some(r) = ul_run.take() {
+                                    entry.ul_runs.push(r);
+                                }
+                                ul_run = Some(CachedLineRun {
+                                    start_col: cell.col,
+                                    end_col: cell.end_col,
+                                    color: cell.fg,
+                                });
+                            }
+                        }
+                    } else if let Some(r) = ul_run.take() {
+                        entry.ul_runs.push(r);
+                    }
+
+                    // Strikeouts.
+                    if cell.strikeout {
+                        match st_run.as_mut() {
+                            Some(r) if r.end_col == cell.col && r.color == cell.fg => {
+                                r.end_col = cell.end_col;
+                            }
+                            _ => {
+                                if let Some(r) = st_run.take() {
+                                    entry.st_runs.push(r);
+                                }
+                                st_run = Some(CachedLineRun {
+                                    start_col: cell.col,
+                                    end_col: cell.end_col,
+                                    color: cell.fg,
+                                });
+                            }
+                        }
+                    } else if let Some(r) = st_run.take() {
+                        entry.st_runs.push(r);
+                    }
+
+                    if cell.hidden {
+                        flush_text(&mut text_run, &mut entry.text_runs);
+                        continue;
+                    }
+
+                    let has_zw = cell.zw.is_some();
+                    let is_blank = cell.ch == ' ' || cell.ch == '\0';
+
+                    if is_blank && !has_zw {
+                        if let Some(r) = text_run.as_mut() {
+                            if r.next_col == cell.col
+                                && r.fg == cell.fg
+                                && r.bold == cell.bold
+                                && r.italic == cell.italic
+                            {
+                                r.text.push(' ');
+                                r.next_col = cell.end_col;
+                            } else {
+                                flush_text(&mut text_run, &mut entry.text_runs);
+                            }
+                        }
+                    } else if !cell.wide && !has_zw && cell.ch.is_ascii_graphic() {
+                        // Bridge small gaps of skipped default-blank spaces inside one ASCII run.
+                        let can_extend = text_run.as_ref().is_some_and(|r| {
+                            r.fg == cell.fg
+                                && r.bold == cell.bold
+                                && r.italic == cell.italic
+                                && cell.col >= r.next_col
+                                && cell.col - r.next_col <= 4
+                        });
+                        if can_extend {
+                            let r = text_run.as_mut().expect("checked");
+                            for _ in r.next_col..cell.col {
+                                r.text.push(' ');
+                            }
+                            r.text.push(cell.ch);
+                            r.next_col = cell.end_col;
+                        } else {
+                            flush_text(&mut text_run, &mut entry.text_runs);
+                            let mut text = String::with_capacity(16);
+                            text.push(cell.ch);
+                            text_run = Some(PendingTextRun {
+                                start_col: cell.col,
+                                next_col: cell.end_col,
+                                fg: cell.fg,
+                                bold: cell.bold,
+                                italic: cell.italic,
+                                text,
+                            });
+                        }
+                    } else {
+                        flush_text(&mut text_run, &mut entry.text_runs);
+                        let mut cell_text = String::with_capacity(4);
+                        cell_text.push(if cell.ch == '\0' { ' ' } else { cell.ch });
+                        if let Some(marks) = &cell.zw {
+                            for &m in marks {
+                                cell_text.push(m);
+                            }
+                        }
+                        let galley =
+                            shape_styled_run(ui, &font, &cell_text, cell.fg, cell.italic);
+                        entry.text_runs.push(CachedTextRun {
+                            start_col: cell.col,
+                            fg: cell.fg,
+                            bold: cell.bold,
+                            galley,
+                        });
+                    }
+                }
+                if let Some(r) = bg_run.take() {
+                    entry.bg_runs.push(r);
+                }
+                if let Some(r) = ul_run.take() {
+                    entry.ul_runs.push(r);
+                }
+                if let Some(r) = st_run.take() {
+                    entry.st_runs.push(r);
+                }
+                flush_text(&mut text_run, &mut entry.text_runs);
+            }
+
+            // Strict 3-layer paint: Backgrounds -> Text -> Decorations.
+            // Prevents contiguous BgRuns from ever overdrawing earlier text on the same row.
+            let text_y_pad = (cell_h - font.size) * 0.2;
+            let underline_y = cell_h - 2.0;
+            let strikeout_y = cell_h * 0.52;
+
+            for (r_idx, row_entry) in self.render_cache.row_entries.iter().take(rows_usize).enumerate() {
+                let row_y = rect.min.y + r_idx as f32 * cell_h;
+                for r in &row_entry.bg_runs {
+                    let run_rect = Rect::from_min_size(
+                        Pos2::new(rect.min.x + r.start_col as f32 * cell_w, row_y),
+                        Vec2::new((r.end_col - r.start_col) as f32 * cell_w, cell_h),
+                    );
+                    painter.rect_filled(run_rect, 0.0, r.color);
+                }
+            }
+            for (r_idx, row_entry) in self.render_cache.row_entries.iter().take(rows_usize).enumerate() {
+                let row_y = rect.min.y + r_idx as f32 * cell_h + text_y_pad;
+                for r in &row_entry.text_runs {
+                    let pos = Pos2::new(rect.min.x + r.start_col as f32 * cell_w, row_y);
+                    if r.bold {
+                        painter.galley(pos + Vec2::new(0.55, 0.0), Arc::clone(&r.galley), r.fg);
+                    }
+                    painter.galley(pos, Arc::clone(&r.galley), r.fg);
+                }
+            }
+            for (r_idx, row_entry) in self.render_cache.row_entries.iter().take(rows_usize).enumerate() {
+                let row_y = rect.min.y + r_idx as f32 * cell_h;
+                for r in &row_entry.ul_runs {
+                    let y = row_y + underline_y;
+                    painter.line_segment(
+                        [
+                            Pos2::new(rect.min.x + r.start_col as f32 * cell_w, y),
+                            Pos2::new(rect.min.x + r.end_col as f32 * cell_w, y),
+                        ],
+                        egui::Stroke::new(1.0_f32, r.color),
+                    );
+                }
+                for r in &row_entry.st_runs {
+                    let y = row_y + strikeout_y;
+                    painter.line_segment(
+                        [
+                            Pos2::new(rect.min.x + r.start_col as f32 * cell_w, y),
+                            Pos2::new(rect.min.x + r.end_col as f32 * cell_w, y),
+                        ],
+                        egui::Stroke::new(1.0_f32, r.color),
+                    );
+                }
+            }
+        } // drop renderable_content before mutating the term
+
+        // 4. Speculative local echo overlay (Mosh-style preview + underline on slow RTT).
+        let spec_cursor = self.local_echo.speculative_cursor(&self.term);
+        {
+            let overlay = self.local_echo.overlay_cells(&self.term);
+            let faint = term_local_echo::faint_fg();
+            let ul_col = term_local_echo::underline_color();
+            let grid = self.term.grid();
+            let min_line = grid.topmost_line().0;
+            let max_line = grid.bottommost_line().0;
+            for cell in overlay {
+                let grid_line = cell.row as i32 - display_offset as i32;
+                let (cell_bg, cover_cells) = if grid_line >= min_line
+                    && grid_line <= max_line
+                    && cell.col < cols_usize
+                {
+                    let gcell = &grid[Line(grid_line)][Column(cell.col)];
+                    let bg = if gcell.flags.contains(Flags::INVERSE) {
+                        default_bg
+                    } else {
+                        resolve_color(gcell.bg, false)
+                    };
+                    let cover = if gcell.flags.contains(Flags::WIDE_CHAR) && cell.cells == 1 {
+                        2.min(cols_usize - cell.col)
+                    } else {
+                        cell.cells
+                    };
+                    (bg, cover)
+                } else {
+                    (default_bg, cell.cells)
+                };
+                let cover_rect = Rect::from_min_size(
+                    Pos2::new(
+                        rect.min.x + cell.col as f32 * cell_w,
+                        rect.min.y + cell.row as f32 * cell_h,
+                    ),
+                    Vec2::new(cell_w * cover_cells as f32, cell_h),
+                );
+                let cell_rect = Rect::from_min_size(
+                    cover_rect.min,
+                    Vec2::new(cell_w * cell.cells as f32, cell_h),
+                );
+                // Cover any underlying character or ghost suggestion cleanly (also handles speculative Backspace).
+                painter.rect_filled(cover_rect, 0.0, cell_bg);
+                if !cell.erase {
+                    painter.text(
+                        cell_rect.min + Vec2::new(0.0, (cell_h - font.size) * 0.2),
+                        egui::Align2::LEFT_TOP,
+                        cell.ch,
+                        font.clone(),
+                        faint,
+                    );
+                    if cell.underlined {
+                        let uy = cell_rect.max.y - 1.5;
+                        painter.line_segment(
+                            [Pos2::new(cell_rect.min.x, uy), Pos2::new(cell_rect.max.x, uy)],
+                            egui::Stroke::new(1.5_f32, ul_col),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(wait) = self.local_echo.next_tick_in() {
+            ui.ctx().request_repaint_after(wait);
+        }
+
+        // 5. Cursor (respects CursorShape, suppresses duplicate remote cursor when
+        // speculative cursor is active, keeps speculative cursor visible during ConPTY
+        // redraw hides, and shows subtle hollow outline when unfocused).
+        let cursor_hidden = matches!(cursor_shape, CursorShape::Hidden);
+        if !cursor_hidden || spec_cursor.is_some() {
+            let (draw_row, draw_col, is_spec) = if let Some((sr, sc)) = spec_cursor {
+                (sr as i32, sc, true)
+            } else {
+                (
+                    (Line(cursor_point.line.0 + display_offset as i32)).0,
+                    cursor_point.column.0,
+                    false,
+                )
+            };
+            if draw_row >= 0 && (draw_row as usize) < rows_usize && draw_col < cols_usize {
+                let cell_min = Pos2::new(
+                    rect.min.x + draw_col as f32 * cell_w,
+                    rect.min.y + draw_row as f32 * cell_h,
+                );
+                if self.focused {
+                    let idle = self.last_activity.elapsed();
+                    let blink_on = if idle < CURSOR_SOLID_AFTER_ACTIVITY || is_spec {
+                        true
+                    } else {
+                        let phase_ms = (idle - CURSOR_SOLID_AFTER_ACTIVITY).as_millis()
+                            / CURSOR_BLINK_HALF_PERIOD.as_millis().max(1);
+                        phase_ms % 2 == 0
+                    };
+                    if !is_spec {
+                        let next_blink = if idle < CURSOR_SOLID_AFTER_ACTIVITY {
+                            CURSOR_SOLID_AFTER_ACTIVITY - idle
+                        } else {
+                            let half_ms = CURSOR_BLINK_HALF_PERIOD.as_millis().max(1);
+                            let rem = half_ms
+                                - ((idle - CURSOR_SOLID_AFTER_ACTIVITY).as_millis() % half_ms);
+                            Duration::from_millis(rem.max(16) as u64)
+                        };
+                        ui.ctx().request_repaint_after(next_blink);
+                    }
+                    if blink_on {
+                        let color = if is_spec {
+                            theme::TERM_CURSOR_SPEC
+                        } else {
+                            theme::TERM_CURSOR
+                        };
+                        match cursor_shape {
+                            CursorShape::Block => {
+                                let cell_rect = Rect::from_min_size(cell_min, Vec2::new(cell_w, cell_h));
+                                painter.rect_filled(
+                                    cell_rect,
+                                    1.0,
+                                    color.gamma_multiply(0.45),
+                                );
+                                painter.rect_filled(
+                                    Rect::from_min_size(cell_min, Vec2::new(2.0, cell_h)),
+                                    0.0,
+                                    color,
+                                );
+                            }
+                            CursorShape::Underline => {
+                                painter.rect_filled(
+                                    Rect::from_min_size(
+                                        Pos2::new(cell_min.x, cell_min.y + cell_h - 2.0),
+                                        Vec2::new(cell_w, 2.0),
+                                    ),
+                                    0.0,
+                                    color,
+                                );
+                            }
+                            CursorShape::HollowBlock => {
+                                painter.rect_stroke(
+                                    Rect::from_min_size(cell_min, Vec2::new(cell_w, cell_h)),
+                                    1.0,
+                                    egui::Stroke::new(1.2_f32, color),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            CursorShape::Beam | CursorShape::Hidden => {
+                                painter.rect_filled(
+                                    Rect::from_min_size(cell_min, Vec2::new(2.0, cell_h)),
+                                    0.0,
+                                    color,
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    painter.rect_stroke(
+                        Rect::from_min_size(cell_min, Vec2::new(cell_w, cell_h)),
+                        1.0,
+                        egui::Stroke::new(1.0_f32, theme::TEXT_FAINT),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+
+        // 6. Interactive scrollbar indicator when scrollback history is available.
+        let scroll_hovered = scroll_hit_zone
+            .is_some_and(|z| ui.rect_contains_pointer(z))
+            || self.dragging_scrollbar;
+        if let Some((track_rect, thumb_rect)) =
+            scrollbar_thumb_rect(rect, history_lines, rows_usize, display_offset)
+        {
+            let expand = if scroll_hovered { 1.5 } else { 0.0 };
+            let draw_track = Rect::from_min_max(
+                Pos2::new(track_rect.min.x - expand, track_rect.min.y),
+                track_rect.max,
+            );
+            let draw_thumb = Rect::from_min_max(
+                Pos2::new(thumb_rect.min.x - expand, thumb_rect.min.y),
+                thumb_rect.max,
+            );
+            if display_offset > 0 || scroll_hovered {
+                painter.rect_filled(draw_track, 3.5, theme::TERM_SCROLL_TRACK);
+            }
+            let thumb_color = if display_offset > 0 || scroll_hovered {
+                theme::TERM_SCROLL_THUMB_ACTIVE
+            } else {
+                theme::TERM_SCROLL_THUMB
+            };
+            painter.rect_filled(draw_thumb, 3.5, thumb_color);
+            if scroll_hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
+
+        // 7. IME preedit overlay & OS candidate window anchor.
+        if self.focused {
+            let (row, col) = spec_cursor.unwrap_or_else(|| self.cursor_pos());
+            let preedit_galley = if !self.ime_preedit.is_empty() {
+                // IME preedit renders right after the speculative cursor in its own tint
+                // without clearing already-typed predictions or resetting echo confirmation.
+                Some(ui.fonts(|fonts| {
+                    fonts.layout_no_wrap(
+                        self.ime_preedit.clone(),
+                        font.clone(),
+                        theme::TERM_IME_FG,
+                    )
+                }))
+            } else {
+                None
+            };
+            let preedit_w = preedit_galley
+                .as_ref()
+                .map(|g| g.size().x.max(cell_w))
+                .unwrap_or(cell_w);
+            let (preedit_rect, cursor_rect) = clamped_ime_rects(
+                rect,
+                row,
+                col,
+                rows_usize,
+                cols_usize,
+                cell_w,
+                cell_h,
+                preedit_w,
+            );
+            if let Some(galley) = preedit_galley {
+                painter.rect_filled(preedit_rect, 2.0, theme::TERM_IME_BG);
+                painter.galley(
+                    preedit_rect.min + Vec2::new(0.0, (cell_h - font.size) * 0.2),
+                    galley,
+                    theme::TERM_IME_FG,
+                );
+                let ul_y = preedit_rect.max.y - 1.5;
+                painter.line_segment(
+                    [
+                        Pos2::new(preedit_rect.min.x, ul_y),
+                        Pos2::new(preedit_rect.max.x, ul_y),
+                    ],
+                    egui::Stroke::new(1.5_f32, theme::TERM_IME_UNDERLINE),
+                );
+            }
+            ui.ctx().output_mut(|o| {
+                o.ime = Some(egui::output::IMEOutput { rect, cursor_rect });
+            });
         }
 
         if let Some(osc) = self.take_osc52_copy() {
@@ -1915,25 +2332,18 @@ fn key_name(key: Key) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_styled_run(
+#[inline]
+fn fnv_mix(hash: u64, val: u64) -> u64 {
+    (hash ^ val).wrapping_mul(0x0000_0100_0000_01b3)
+}
+
+fn shape_styled_run(
     ui: &egui::Ui,
-    painter: &egui::Painter,
-    rect: Rect,
-    row: i32,
-    start_col: usize,
-    cell_w: f32,
-    cell_h: f32,
     font: &egui::FontId,
     text: &str,
     fg: Color32,
-    bold: bool,
     italic: bool,
-) {
-    let pos = Pos2::new(
-        rect.min.x + start_col as f32 * cell_w,
-        rect.min.y + row as f32 * cell_h + (cell_h - font.size) * 0.2,
-    );
+) -> Arc<egui::Galley> {
     let job = egui::text::LayoutJob::single_section(
         text.to_owned(),
         egui::TextFormat {
@@ -1943,11 +2353,7 @@ fn paint_styled_run(
             ..Default::default()
         },
     );
-    let galley = ui.fonts(|fonts| fonts.layout_job(job));
-    if bold {
-        painter.galley(pos + Vec2::new(0.6, 0.0), galley.clone(), fg);
-    }
-    painter.galley(pos, galley, fg);
+    ui.fonts(|fonts| fonts.layout_job(job))
 }
 
 fn resolve_bold_color(color: Color) -> Color32 {
@@ -2017,35 +2423,36 @@ fn clamped_ime_rects(
 }
 
 fn palette_bg() -> Color32 {
-    Color32::from_rgb(0x0D, 0x0D, 0x12)
+    theme::BG_TERMINAL
 }
 
 fn selection_bg() -> Color32 {
-    Color32::from_rgb(0x2F, 0x65, 0xB8)
+    theme::TERM_SELECTION_BG
 }
 
 fn palette_fg() -> Color32 {
-    Color32::from_rgb(0xE6, 0xE6, 0xE6)
+    theme::TERM_FG
 }
 
 fn ansi(index: u8) -> Color32 {
+    // Obsidian Dark–tuned 16-color terminal palette (crisp contrast against #0b0e14).
     const COLORS: [Color32; 16] = [
-        Color32::from_rgb(0x1C, 0x1C, 0x1C),
-        Color32::from_rgb(0xC4, 0x3E, 0x3E),
-        Color32::from_rgb(0x4E, 0x9A, 0x4E),
-        Color32::from_rgb(0xC4, 0xA0, 0x3E),
-        Color32::from_rgb(0x3E, 0x6E, 0xC4),
-        Color32::from_rgb(0x8E, 0x3E, 0xC4),
-        Color32::from_rgb(0x3E, 0xB4, 0xC4),
-        Color32::from_rgb(0xC8, 0xC8, 0xC8),
-        Color32::from_rgb(0x5A, 0x5A, 0x5A),
-        Color32::from_rgb(0xE0, 0x5A, 0x5A),
-        Color32::from_rgb(0x6E, 0xC4, 0x6E),
-        Color32::from_rgb(0xE0, 0xC4, 0x5A),
-        Color32::from_rgb(0x5A, 0x8A, 0xE0),
-        Color32::from_rgb(0xB4, 0x5A, 0xE0),
-        Color32::from_rgb(0x5A, 0xD0, 0xE0),
-        Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        Color32::from_rgb(0x1f, 0x24, 0x30),
+        Color32::from_rgb(0xe0, 0x5c, 0x67),
+        Color32::from_rgb(0x4e, 0xc9, 0x7b),
+        Color32::from_rgb(0xe5, 0xb5, 0x67),
+        Color32::from_rgb(0x5c, 0x9c, 0xf5),
+        Color32::from_rgb(0xb4, 0x7c, 0xf2),
+        Color32::from_rgb(0x4c, 0xc9, 0xd8),
+        Color32::from_rgb(0xc8, 0xd0, 0xdf),
+        Color32::from_rgb(0x63, 0x6d, 0x83),
+        Color32::from_rgb(0xf4, 0x76, 0x80),
+        Color32::from_rgb(0x73, 0xdc, 0x96),
+        Color32::from_rgb(0xf2, 0xc9, 0x7d),
+        Color32::from_rgb(0x7d, 0xb4, 0xff),
+        Color32::from_rgb(0xca, 0x9e, 0xff),
+        Color32::from_rgb(0x73, 0xdf, 0xea),
+        Color32::from_rgb(0xf3, 0xf5, 0xf8),
     ];
     COLORS[index as usize % 16]
 }
@@ -2055,8 +2462,8 @@ fn resolve_color(color: Color, foreground: bool) -> Color32 {
         Color::Named(name) => match name {
             NamedColor::Foreground => palette_fg(),
             NamedColor::Background => palette_bg(),
-            NamedColor::Cursor => Color32::from_rgb(0xE6, 0xE6, 0xE6),
-            NamedColor::DimForeground => Color32::from_rgb(0x96, 0x96, 0x96),
+            NamedColor::Cursor => theme::TERM_CURSOR,
+            NamedColor::DimForeground => theme::TERM_DIM_FG,
             NamedColor::BrightForeground => Color32::WHITE,
             NamedColor::Black => ansi(0),
             NamedColor::Red => ansi(1),

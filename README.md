@@ -5,7 +5,7 @@
 **Self-hosted, end-to-end encrypted remote access, MCP server, and live remote desktop for AI agents and humans — behind NAT, with zero port forwarding.**
 
 [![Rust](https://img.shields.io/badge/Rust-1.99.1-orange?logo=rust)](rust-toolchain.toml)
-[![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue)](LICENSE-MIT)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-blue)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20Android-lightgrey)](#install--build)
 
 </div>
@@ -129,4 +129,4 @@ cargo build --locked --release -p agentlink-cli --no-default-features  # headles
 
 ## License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option. See [NOTICE](NOTICE) and [THIRD_PARTY.md](THIRD_PARTY.md) for third-party attributions.
+Licensed under the [GNU General Public License v3.0 or later](LICENSE) (`GPL-3.0-or-later`). See [NOTICE](NOTICE) and [THIRD_PARTY.md](THIRD_PARTY.md) for third-party attributions.

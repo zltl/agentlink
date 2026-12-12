@@ -71,6 +71,23 @@ pub struct DirEntry {
     pub mode: Option<u32>,
 }
 
+/// Authoritative host PTY line-discipline flags sampled from `termios` (Unix).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PtyModeState {
+    pub echo: bool,
+    pub icanon: bool,
+}
+
+/// Optional rollback / local-echo telemetry piggybacked on `Envelope::Chunk`
+/// for PTY streams. Omitted on non-PTY streams and older nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PtyChunkMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PtyModeState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_seq_ack: Option<u64>,
+}
+
 /// A paired machine, online or not.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct NodeInfo {
@@ -158,6 +175,9 @@ pub enum Op {
     PtyInput {
         session_id: String,
         data_b64: String,
+        /// Optional monotonic client input sequence number for rollback / echo ACK.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_seq: Option<u64>,
     },
     PtyResize {
         session_id: String,
@@ -832,6 +852,9 @@ pub enum Envelope {
         data_b64: String,
         #[serde(default, skip_serializing_if = "is_zero_u64")]
         seq: u64,
+        /// Optional PTY line-discipline & input-sequence ACK metadata.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pty_meta: Option<PtyChunkMeta>,
     },
     End {
         request_id: String,

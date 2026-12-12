@@ -121,6 +121,52 @@ pub fn detect_tab_shortcut(events: &[egui::Event]) -> Option<(usize, TabShortcut
     None
 }
 
+/// Maximum character length for a user-entered custom tab title.
+pub const MAX_CUSTOM_TITLE_CHARS: usize = 64;
+
+/// Maximum interval (seconds) between two primary clicks on the same tab to
+/// enter inline rename mode.
+pub const TAB_DOUBLE_CLICK_DELAY_SECS: f64 = 0.45;
+
+/// Maximum pointer travel (points) between two clicks on the same tab to count
+/// as a double-click.
+pub const TAB_DOUBLE_CLICK_MAX_DIST: f32 = 12.0;
+
+/// Per-tab click tracker for reliable double-click detection.
+///
+/// Unlike egui's global click counter, this requires both clicks to land on the
+/// same tab within [`TAB_DOUBLE_CLICK_DELAY_SECS`] and [`TAB_DOUBLE_CLICK_MAX_DIST`],
+/// avoiding false double-clicks across different tabs and triple-click lockouts
+/// when renaming shortly after an earlier click.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TabClickTracker {
+    last: Option<(TabId, f64, Pos2)>,
+}
+
+impl TabClickTracker {
+    /// Record a primary click on `tab_id` at `(time, pos)`.
+    /// Returns `true` when it completes a double-click on the same tab.
+    pub fn record_click(&mut self, tab_id: TabId, time: f64, pos: Pos2) -> bool {
+        if let Some((prev_id, prev_time, prev_pos)) = self.last {
+            let dt = time - prev_time;
+            if prev_id == tab_id
+                && dt >= 0.0
+                && dt <= TAB_DOUBLE_CLICK_DELAY_SECS
+                && prev_pos.distance(pos) <= TAB_DOUBLE_CLICK_MAX_DIST
+            {
+                self.last = None;
+                return true;
+            }
+        }
+        self.last = Some((tab_id, time, pos));
+        false
+    }
+
+    pub fn clear(&mut self) {
+        self.last = None;
+    }
+}
+
 /// Append a 1-based ordinal suffix only when multiple tabs share the same base title.
 pub fn disambiguated_label(base: &str, ordinal: usize, total_same: usize) -> String {
     if total_same <= 1 {
@@ -128,6 +174,23 @@ pub fn disambiguated_label(base: &str, ordinal: usize, total_same: usize) -> Str
     } else {
         format!("{base} ({ordinal})")
     }
+}
+
+/// Normalize a user-entered tab rename draft.
+///
+/// Replaces control characters (such as CR/LF from pastes) with spaces, trims
+/// outer whitespace, clamps to [`MAX_CUSTOM_TITLE_CHARS`] characters, and
+/// returns `None` when empty so clearing the input resets the default title.
+pub fn normalize_custom_title(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(MAX_CUSTOM_TITLE_CHARS).collect())
 }
 
 /// Paint a crisp vector icon inside `rect` for a tab or menu row.
@@ -317,6 +380,49 @@ mod tests {
         assert_eq!(disambiguated_label("quant67", 1, 1), "quant67");
         assert_eq!(disambiguated_label("quant67", 1, 2), "quant67 (1)");
         assert_eq!(disambiguated_label("quant67", 2, 2), "quant67 (2)");
+    }
+
+    #[test]
+    fn normalizes_custom_titles_and_resets_when_blank() {
+        assert_eq!(normalize_custom_title(""), None);
+        assert_eq!(normalize_custom_title("   \t\r\n  "), None);
+        assert_eq!(
+            normalize_custom_title("  build\nlogs  ").as_deref(),
+            Some("build logs")
+        );
+        assert_eq!(
+            normalize_custom_title("  日志监控  ").as_deref(),
+            Some("日志监控")
+        );
+        let long = "中".repeat(MAX_CUSTOM_TITLE_CHARS + 10);
+        let norm = normalize_custom_title(&long).expect("non-empty");
+        assert_eq!(norm.chars().count(), MAX_CUSTOM_TITLE_CHARS);
+    }
+
+    #[test]
+    fn tab_click_tracker_requires_same_tab_distance_and_interval() {
+        let mut tracker = TabClickTracker::default();
+        let p = pos2(120.0, 18.0);
+
+        // First click arms; second click on same tab within window triggers and resets.
+        assert!(!tracker.record_click(1, 1.00, p));
+        assert!(tracker.record_click(1, 1.20, pos2(122.0, 19.0)));
+        // Immediately following click starts fresh (no triple-click lockout).
+        assert!(!tracker.record_click(1, 1.30, p));
+        assert!(tracker.record_click(1, 1.45, p));
+
+        // Fast clicks across different tabs never falsely double-click.
+        assert!(!tracker.record_click(1, 2.00, p));
+        assert!(!tracker.record_click(2, 2.10, p));
+
+        // Too slow or too far apart does not double-click.
+        assert!(!tracker.record_click(2, 2.70, p));
+        assert!(!tracker.record_click(2, 2.80, pos2(200.0, 18.0)));
+
+        // External clear cancels pending click.
+        assert!(!tracker.record_click(3, 3.00, p));
+        tracker.clear();
+        assert!(!tracker.record_click(3, 3.10, p));
     }
 
     #[test]

@@ -395,6 +395,7 @@ mod tests {
             stream: "pty".into(),
             data_b64: "cHJvbXB0JCA=".into(),
             seq: 0,
+            pty_meta: None,
         });
         sessions.note_cursors(&[("pty-open-live".into(), 2)]);
         assert!(!pty_log.is_finished());

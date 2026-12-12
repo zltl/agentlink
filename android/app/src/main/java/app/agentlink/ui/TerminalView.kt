@@ -23,9 +23,9 @@ import app.agentlink.model.ptyText
 import kotlin.math.abs
 
 /**
- * In-tree terminal view. Termux's terminal-view is GPL, and this app is
- * MIT or Apache-2.0, so the emulator and the canvas live here instead.
- * It still speaks the sequences full-screen programs need and sends
+ * In-tree terminal view; the emulator and the canvas live here directly
+ * rather than pulling in an external terminal-view dependency.
+ * It speaks the sequences full-screen programs need and sends
  * keystrokes, including application cursor mode, back to the PTY.
  */
 class TerminalView @JvmOverloads constructor(

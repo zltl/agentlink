@@ -88,9 +88,16 @@ pub fn desktop_action(online: bool, has_display: Option<bool>, policy: NodePolic
             reason: "This machine has a screen. Set access to remote-view or full to open Desktop.",
         };
     }
-    Action {
-        enabled: true,
-        reason: "Open the desktop viewer",
+    if policy.allows_remote_control() {
+        Action {
+            enabled: true,
+            reason: "Open the desktop with keyboard and mouse",
+        }
+    } else {
+        Action {
+            enabled: true,
+            reason: "Open the desktop viewer (view-only on this account)",
+        }
     }
 }
 
@@ -104,7 +111,7 @@ pub fn display_note(has_display: Option<bool>, policy: NodePolicy) -> Option<&'s
     None
 }
 
-/// Whether the machines card should offer desktop start buttons.
+/// Whether the machines card should offer a desktop start button.
 /// Headless nodes never get a fake desktop entry, even when the account
 /// policy would allow a session on a machine that has a screen.
 pub fn show_desktop_starts(has_display: Option<bool>, policy: NodePolicy) -> bool {
@@ -115,37 +122,11 @@ pub fn show_desktop_starts(has_display: Option<bool>, policy: NodePolicy) -> boo
     }
 }
 
-pub fn view_desktop_action(online: bool, has_display: Option<bool>, policy: NodePolicy) -> Action {
-    desktop_action(online, has_display, policy)
-}
-
-pub fn control_desktop_action(
-    online: bool,
-    has_display: Option<bool>,
-    policy: NodePolicy,
-) -> Action {
-    let base = desktop_action(online, has_display, policy);
-    if !base.enabled {
-        return base;
-    }
-    if !policy.allows_remote_control() {
-        return Action {
-            enabled: false,
-            reason: "Control needs remote-control on this account. Use View desktop.",
-        };
-    }
-    Action {
-        enabled: true,
-        reason: "Open the desktop with keyboard and mouse",
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardButtonKind {
     Terminal,
     Files,
-    ViewDesktop,
-    ControlDesktop,
+    Desktop,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,8 +235,8 @@ pub fn preview_fixture_nodes() -> Vec<NodeInfo> {
 }
 
 /// Visible primary actions on a machines card. Labels are the real start
-/// actions. There is no silent View/Control mode toggle — those words only
-/// appear as "View desktop" / "Control desktop", and only when the node
+/// actions; Desktop opens directly with remote control when permitted (falling
+/// back to view-only on view-only policies), and only appears when the node
 /// actually has (or may have) a screen.
 pub fn card_buttons(
     online: bool,
@@ -281,19 +262,12 @@ pub fn card_buttons(
     if !show_desktop_starts(has_display, policy) {
         return out;
     }
-    let view = view_desktop_action(online, has_display, policy);
-    let control = control_desktop_action(online, has_display, policy);
+    let desktop = desktop_action(online, has_display, policy);
     out.push(CardButton {
-        label: "View desktop",
-        kind: CardButtonKind::ViewDesktop,
-        enabled: view.enabled,
-        reason: view.reason,
-    });
-    out.push(CardButton {
-        label: "Control desktop",
-        kind: CardButtonKind::ControlDesktop,
-        enabled: control.enabled,
-        reason: control.reason,
+        label: "Desktop",
+        kind: CardButtonKind::Desktop,
+        enabled: desktop.enabled,
+        reason: desktop.reason,
     });
     out
 }
@@ -752,9 +726,10 @@ pub const CONNECT_CARD_FRAME_CHROME: f32 = 2.0 * 12.0 + 2.0 * 1.0;
 pub const CONNECT_CARD_MIN_OUTER: f32 = 200.0;
 pub const CONNECT_CARD_MAX_OUTER: f32 = 320.0;
 
-/// Widest detail column: two max-width cards and one gap (a 2x2 grid).
+/// Widest detail column: roomy enough for three balanced connect cards in one
+/// row (or two max-width cards on headless machines).
 pub fn connect_detail_max_width() -> f32 {
-    CONNECT_CARD_MAX_OUTER * 2.0 + CONNECT_CARD_GAP
+    744.0
 }
 
 /// Columns and outer card width that fit in the innermost visible width.
@@ -1050,34 +1025,30 @@ mod tests {
     }
 
     #[test]
-    fn card_buttons_start_desktop_instead_of_silent_mode_toggle() {
+    fn card_buttons_start_desktop_directly_without_separate_view_button() {
         let full = NodePolicy::full();
         let buttons = card_buttons(true, Some(true), full);
         let labels: Vec<_> = buttons.iter().map(|b| b.label).collect();
-        assert_eq!(
-            labels,
-            ["Terminal", "Files", "View desktop", "Control desktop"]
-        );
+        assert_eq!(labels, ["Terminal", "Files", "Desktop"]);
         assert!(buttons.iter().all(|b| b.enabled));
-        // Bare "View"/"Control" must not appear — those were a mode toggle
-        // that stayed on the machines list with no session and no error.
         assert!(!labels.contains(&"View"));
         assert!(!labels.contains(&"Control"));
-        assert!(!labels.contains(&"Desktop"));
+        assert!(!labels.contains(&"View desktop"));
+        assert!(!labels.contains(&"Control desktop"));
+        let desk_btn = buttons
+            .iter()
+            .find(|b| b.kind == CardButtonKind::Desktop)
+            .unwrap();
+        assert!(desk_btn.reason.contains("keyboard and mouse"));
 
         let exec = NodePolicy::exec();
         let limited = card_buttons(true, Some(true), exec);
         let desk: Vec<_> = limited
             .iter()
-            .filter(|b| {
-                matches!(
-                    b.kind,
-                    CardButtonKind::ViewDesktop | CardButtonKind::ControlDesktop
-                )
-            })
+            .filter(|b| matches!(b.kind, CardButtonKind::Desktop))
             .collect();
-        assert_eq!(desk.len(), 2);
-        assert!(desk.iter().all(|b| !b.enabled));
+        assert_eq!(desk.len(), 1);
+        assert!(!desk[0].enabled);
     }
 
     #[test]
@@ -1255,20 +1226,18 @@ mod tests {
         let buttons = card_buttons(headless.online, headless.has_display, headless.effective);
         assert!(buttons
             .iter()
-            .all(|b| b.label != "View desktop" && b.label != "Control desktop"));
+            .all(|b| b.label != "Desktop" && b.label != "View desktop" && b.label != "Control desktop"));
         let view_only = fixtures
             .iter()
             .find(|n| n.id.ends_with("view-only"))
             .unwrap();
         let buttons = card_buttons(view_only.online, view_only.has_display, view_only.effective);
-        let control = buttons
+        let desktop = buttons
             .iter()
-            .find(|b| b.label == "Control desktop")
+            .find(|b| b.label == "Desktop")
             .unwrap();
-        assert!(!control.enabled);
-        assert!(
-            control.reason.contains("remote-control") || control.reason.contains("View desktop")
-        );
+        assert!(desktop.enabled);
+        assert!(desktop.reason.contains("view-only"));
     }
 
     #[test]
@@ -1313,6 +1282,16 @@ mod tests {
         let (one, outer) = connect_card_layout(250.0, 4);
         assert_eq!(one, 1);
         assert!(outer <= 250.0);
+
+        // Three actions (Terminal, Files, Desktop) fit on a single row when wide.
+        assert_cards_fit(connect_detail_max_width(), 3);
+        let (three, w3) = connect_card_layout(connect_detail_max_width(), 3);
+        assert_eq!(three, 3);
+        assert!(w3 >= CONNECT_CARD_MIN_OUTER);
+        assert_cards_fit(narrow, 3);
+        assert_cards_fit(500.0, 3);
+        assert_eq!(connect_card_layout(500.0, 3).0, 2);
+        assert_eq!(connect_card_layout(250.0, 3).0, 1);
     }
 
     #[test]

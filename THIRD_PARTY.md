@@ -15,16 +15,16 @@ Declared Android Gradle dependencies (`android/app/build.gradle.kts`): 26.
 
 ## First-party workspace crates
 
-Licensed as declared in the workspace (`MIT OR Apache-2.0`).
-See `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE`.
+Licensed as declared in the workspace (`GPL-3.0-or-later`).
+See `LICENSE` and `NOTICE`.
 
-- `agentlink-cli 0.1.0` — MIT OR Apache-2.0
-- `agentlink-core 0.1.0` — MIT OR Apache-2.0
-- `agentlink-desktop 0.1.0` — MIT OR Apache-2.0
-- `agentlink-ffi 0.1.0` — MIT OR Apache-2.0
-- `agentlink-node 0.1.0` — MIT OR Apache-2.0
-- `agentlink-relay 0.1.0` — MIT OR Apache-2.0
-- `agentlink-view 0.1.0` — MIT OR Apache-2.0
+- `agentlink-cli 0.1.0` — GPL-3.0-or-later
+- `agentlink-core 0.1.0` — GPL-3.0-or-later
+- `agentlink-desktop 0.1.0` — GPL-3.0-or-later
+- `agentlink-ffi 0.1.0` — GPL-3.0-or-later
+- `agentlink-node 0.1.0` — GPL-3.0-or-later
+- `agentlink-relay 0.1.0` — GPL-3.0-or-later
+- `agentlink-view 0.1.0` — GPL-3.0-or-later
 
 ## Pinned non-crates.io Rust sources
 

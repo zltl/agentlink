@@ -315,6 +315,7 @@ mod tests {
             stream: "pty".into(),
             data_b64: crate::util::b64_encode(data),
             seq: 0,
+            pty_meta: None,
         }
     }
 

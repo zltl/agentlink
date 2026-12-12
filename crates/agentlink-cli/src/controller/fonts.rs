@@ -371,6 +371,99 @@ fn search_paths() -> Vec<PathBuf> {
     search_paths_from(&FontEnv::from_process())
 }
 
+/// Preferred proportional UI CJK faces (crisp sans-serif for menus/cards).
+const PREFERRED_UI_CJK_FACES: &[&str] = &[
+    "Noto Sans CJK SC",
+    "Noto Sans SC",
+    "Noto Sans CJK",
+    "Source Han Sans SC",
+    "Source Han Sans",
+    "PingFang SC",
+    "PingFang",
+    "Microsoft YaHei",
+    "Hiragino Sans GB",
+    "Hiragino Sans",
+    "Yu Gothic",
+    "Malgun Gothic",
+    "WenQuanYi Zen Hei",
+    "Droid Sans Fallback",
+];
+
+/// Load one proportional CJK UI face when a cleaner sans-serif CJK face exists
+/// separately from the monospace terminal fallback (e.g., Microsoft YaHei vs SimSun
+/// on Windows). Returns `None` when the primary monospace fallback is already the
+/// best available face so memory is not duplicated.
+pub fn load_cjk_ui_face() -> Option<Vec<u8>> {
+    let mono_source = REPORT.get().and_then(|r| r.source.clone());
+    let env = FontEnv::from_process();
+    let mut candidates = Vec::new();
+    if env.os == "windows" {
+        let ui_names = [
+            "NotoSansCJKsc-Regular.otf",
+            "NotoSansCJK-Regular.ttc",
+            "SourceHanSansSC-Regular.otf",
+            "msyh.ttc",
+            "msyh.ttf",
+            "YuGothM.ttc",
+            "YuGothR.ttc",
+            "malgun.ttf",
+        ];
+        if let Some(local) = &env.local_appdata {
+            let user_fonts = PathBuf::from(local)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts");
+            for name in ui_names {
+                push_unique(&mut candidates, user_fonts.join(name));
+            }
+        }
+        let sys_fonts = env
+            .windir
+            .as_ref()
+            .map(|w| PathBuf::from(w).join("Fonts"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+        for name in ui_names {
+            push_unique(&mut candidates, sys_fonts.join(name));
+        }
+    } else if env.os == "macos" {
+        for p in [
+            "/System/Library/Fonts/PingFang.ttc",
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/Supplemental/NotoSansCJK-Regular.ttc",
+        ] {
+            push_unique(&mut candidates, PathBuf::from(p));
+        }
+    } else {
+        for p in [
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/share/fonts/truetype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/source-han-sans/SourceHanSansSC-Regular.otf",
+        ] {
+            push_unique(&mut candidates, PathBuf::from(p));
+        }
+    }
+    for path in candidates {
+        if !path.is_file() {
+            continue;
+        }
+        if mono_source.as_ref().is_some_and(|m| m == &path) && !is_ttc_path(&path) {
+            return None;
+        }
+        if let Some(face) = load_from_path_with_prefs(&path, PREFERRED_UI_CJK_FACES) {
+            return Some(face);
+        }
+    }
+    None
+}
+
+fn is_ttc_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("ttc"))
+}
+
 /// Load one CJK-capable face as a standalone OpenType/TrueType blob.
 pub fn load_cjk_face() -> Option<Vec<u8>> {
     for path in search_paths() {
@@ -393,10 +486,22 @@ pub fn load_cjk_face() -> Option<Vec<u8>> {
 }
 
 fn load_from_path(path: &Path) -> Option<Vec<u8>> {
-    load_from_path_with_limit(path, MAX_FONT_FILE_BYTES)
+    load_from_path_with_prefs_and_limit(path, PREFERRED_FACES, MAX_FONT_FILE_BYTES)
+}
+
+fn load_from_path_with_prefs(path: &Path, preferred: &[&str]) -> Option<Vec<u8>> {
+    load_from_path_with_prefs_and_limit(path, preferred, MAX_FONT_FILE_BYTES)
 }
 
 fn load_from_path_with_limit(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    load_from_path_with_prefs_and_limit(path, PREFERRED_FACES, max_bytes)
+}
+
+fn load_from_path_with_prefs_and_limit(
+    path: &Path,
+    preferred: &[&str],
+    max_bytes: u64,
+) -> Option<Vec<u8>> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() < 12 || meta.len() > max_bytes {
         return None;
@@ -410,7 +515,7 @@ fn load_from_path_with_limit(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
         return None;
     }
     if is_ttc(&data) {
-        return extract_preferred_face(&data);
+        return extract_preferred_face_from(&data, preferred);
     }
     if is_sfnt(&data) {
         return Some(data);
@@ -579,20 +684,30 @@ fn font_names_at(data: &[u8], font_offset: usize) -> Vec<String> {
     names
 }
 
-fn face_rank(names: &[String]) -> Option<usize> {
+fn face_rank_in(names: &[String], preferred: &[&str]) -> Option<usize> {
     let lower: Vec<String> = names.iter().map(|n| n.to_ascii_lowercase()).collect();
-    PREFERRED_FACES.iter().position(|wanted| {
+    preferred.iter().position(|wanted| {
         let wanted = wanted.to_ascii_lowercase();
         lower.iter().any(|name| name.contains(&wanted))
     })
 }
 
+#[cfg(test)]
+fn face_rank(names: &[String]) -> Option<usize> {
+    face_rank_in(names, PREFERRED_FACES)
+}
+
+#[cfg(test)]
 fn extract_preferred_face(data: &[u8]) -> Option<Vec<u8>> {
+    extract_preferred_face_from(data, PREFERRED_FACES)
+}
+
+fn extract_preferred_face_from(data: &[u8], preferred: &[&str]) -> Option<Vec<u8>> {
     let offsets = ttc_offsets(data)?;
     let mut best: Option<(usize, u32)> = None;
     for offset in offsets {
         let names = font_names_at(data, offset as usize);
-        let rank = face_rank(&names).unwrap_or(PREFERRED_FACES.len());
+        let rank = face_rank_in(&names, preferred).unwrap_or(preferred.len());
         if best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
             best = Some((rank, offset));
         }

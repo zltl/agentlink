@@ -973,6 +973,7 @@ impl Responder {
             stream: stream.to_string(),
             data_b64: util::b64_encode(data),
             seq: 0,
+            pty_meta: None,
         })
         .await
     }
@@ -1369,10 +1370,15 @@ async fn perform(
         Op::PtyInput {
             session_id,
             data_b64,
+            input_seq,
         } => {
             let data = util::b64_decode(data_b64)?;
             shells.write(session_id, &data, Some(peer))?;
-            Ok(Some(json!({"bytes": data.len()})))
+            let mut body = json!({"bytes": data.len()});
+            if let Some(seq) = input_seq {
+                body["input_seq"] = json!(seq);
+            }
+            Ok(Some(body))
         }
         Op::PtyResize {
             session_id,
@@ -2203,6 +2209,7 @@ mod tests {
             stream: "file".into(),
             data_b64: util::b64_encode(b"TOP-SECRET-FILE"),
             seq: 0,
+            pty_meta: None,
         });
         let victim_cancel = CancellationToken::new();
         live.cancels.lock().unwrap().insert(
@@ -2320,6 +2327,7 @@ mod tests {
             stream: "stdout".into(),
             data_b64: util::b64_encode(b"chunk-1"),
             seq: 0,
+            pty_meta: None,
         });
         alice_log.push(Envelope::End {
             request_id: alice_req.clone(),

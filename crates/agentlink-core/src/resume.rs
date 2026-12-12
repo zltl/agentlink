@@ -139,6 +139,7 @@ mod tests {
             stream: "stdout".into(),
             data_b64: String::new(),
             seq,
+            pty_meta: None,
         }
     }
 

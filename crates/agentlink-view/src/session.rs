@@ -400,19 +400,26 @@ impl Viewer {
         })
     }
 
+    /// Number of H.264 access units currently queued behind the decoder.
+    pub fn queued_frames(&self) -> usize {
+        self.frames.len()
+    }
+
     /// After a slow decode, discard backlog safely (either jumping to an IDR
     /// or dropping until the next IDR and requesting a keyframe).
     pub fn drain_keep_latest(&self) -> Option<LiveFrame> {
+        let queued_before = self.frames.len();
         let queued = self.frames.drain_keep_latest();
         if queued.is_none() && self.frames.is_dropping_until_idr() {
             self.request_keyframe();
             return None;
         }
         let queued = queued?;
+        let skipped = queued_before.saturating_sub(1) as u64;
         if let Ok(mut stats) = self.stats.lock() {
             stats.frames += 1;
             stats.bytes += queued.bytes.len() as u64;
-            stats.frames_dropped = stats.frames_dropped.saturating_add(1);
+            stats.frames_dropped = stats.frames_dropped.saturating_add(skipped);
         }
         Some(LiveFrame {
             annex_b: queued.bytes,
@@ -428,6 +435,15 @@ impl Viewer {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
+    }
+
+    /// Take the latest remote cursor update once so callers only upload a new
+    /// cursor sprite when the cursor actually changes.
+    pub fn take_cursor(&self) -> Option<LiveCursor> {
+        self.cursor
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take()
     }
 
     /// Take the latest remote clipboard payload, if any. Consumed once so a

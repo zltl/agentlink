@@ -55,6 +55,35 @@ pub fn hide_console(cmd: &mut Command) {
     }
 }
 
+/// Query authoritative `ECHO` and `ICANON` flags from a Unix PTY master fd via
+/// `tcgetattr`. Returns `None` on non-Unix platforms (Windows ConPTY does not
+/// expose child console input mode safely from the master pipe) or invalid fds.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub fn query_pty_mode_fd(fd: i32) -> Option<crate::protocol::PtyModeState> {
+    if fd < 0 {
+        return None;
+    }
+    let mut termios = std::mem::MaybeUninit::<libc::termios>::zeroed();
+    // SAFETY: `tcgetattr` initializes `termios` when returning 0.
+    let rc = unsafe { libc::tcgetattr(fd, termios.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: `rc == 0` guarantees `termios` was initialized by the kernel.
+    let termios = unsafe { termios.assume_init() };
+    Some(crate::protocol::PtyModeState {
+        echo: (termios.c_lflag & libc::ECHO) != 0,
+        icanon: (termios.c_lflag & libc::ICANON) != 0,
+    })
+}
+
+/// Non-Unix stub: Windows ConPTY does not expose child `ENABLE_ECHO_INPUT`.
+#[cfg(not(unix))]
+pub fn query_pty_mode_fd(_fd: i32) -> Option<crate::protocol::PtyModeState> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -168,6 +168,21 @@ impl FrameBus {
         None
     }
 
+    /// Number of currently queued frames waiting to be decoded.
+    pub fn len(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .items
+            .len()
+    }
+
+    /// True when the queue currently holds no frames.
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Milliseconds since the last successful `push`, or `None` if empty forever.
     #[allow(dead_code)]
     pub fn ms_since_push(&self) -> Option<u64> {

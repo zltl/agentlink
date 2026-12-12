@@ -41,9 +41,13 @@ mod ordered_send;
 #[cfg(not(target_env = "musl"))]
 mod tabs;
 #[cfg(not(target_env = "musl"))]
+mod text_select;
+#[cfg(not(target_env = "musl"))]
 mod ui;
 #[cfg(not(target_env = "musl"))]
 mod viewport;
+#[cfg(not(target_env = "musl"))]
+mod window_chrome;
 #[cfg(not(target_env = "musl"))]
 mod worker;
 

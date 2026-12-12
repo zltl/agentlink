@@ -2,6 +2,7 @@
 name = "agentlink-fuzz"
 version = "0.0.0"
 edition = "2021"
+license = "GPL-3.0-or-later"
 publish = false
 description = "cargo-fuzz targets for agentlink. This is its own workspace so libfuzzer is not a CI dependency."
 

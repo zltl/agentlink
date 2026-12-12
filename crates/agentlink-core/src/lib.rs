@@ -51,8 +51,8 @@ pub mod util;
 pub mod ws;
 
 pub use client::{
-    Client, ExecOutput, ExecRequest, ObservedConnectError, PairingInfo, PtyEvent, PtyRead,
-    PtySession, PtyTestIo, PtyWriter,
+    Client, ExecOutput, ExecRequest, ObservedConnectError, PairingInfo, PtyEvent, PtyInputAck,
+    PtyRead, PtySession, PtyTestIo, PtyWriter,
 };
 pub use config::{
     apply_relay_defaults, is_public_relay, load_settings, load_settings_for_identity, save_file,
@@ -84,7 +84,8 @@ pub use operate_guide::{
 };
 pub use permissions::{parse_access, NodePolicy};
 pub use protocol::{
-    DirEntry, Envelope, FileStat, NodeInfo, Op, Role, PROTOCOL_VERSION, WS_PATH, WS_WEB_PATH,
+    DirEntry, Envelope, FileStat, NodeInfo, Op, PtyChunkMeta, PtyModeState, Role, PROTOCOL_VERSION,
+    WS_PATH, WS_WEB_PATH,
 };
 pub use relay_url::{parse_relay_url, viewer_url, RelayUrl};
 pub use tls::{parse_fingerprint, FingerprintVerifier, RelayCert, RelayTrust};

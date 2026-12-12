@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use crate::ops::Responder;
 use crate::pipeline::AuditService;
 use crate::proc::push_capped;
 use agentlink_core::util;
-use agentlink_core::{Error, Result};
+use agentlink_core::{Error, PtyChunkMeta, PtyModeState, Result};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::{mpsc, oneshot};
 
@@ -27,14 +28,22 @@ const PTY_IO_CHANNEL_BOUND: usize = 128;
 const POST_EXIT_DRAIN_GRACE: Duration = Duration::from_millis(150);
 const POST_CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Result returned by a PTY write or resize operation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PtyIoResult {
+    pub mode_supported: bool,
+    pub mode: Option<PtyModeState>,
+    pub input_seq: Option<u64>,
+}
+
 enum PtyReply {
-    Async(oneshot::Sender<Result<()>>),
+    Async(oneshot::Sender<Result<PtyIoResult>>),
     #[cfg(test)]
-    Sync(std::sync::mpsc::Sender<Result<()>>),
+    Sync(std::sync::mpsc::Sender<Result<PtyIoResult>>),
 }
 
 impl PtyReply {
-    fn send(self, res: Result<()>) {
+    fn send(self, res: Result<PtyIoResult>) {
         match self {
             Self::Async(tx) => {
                 let _ = tx.send(res);
@@ -48,16 +57,24 @@ impl PtyReply {
 }
 
 enum PtyIoCmd {
-    Write { data: Vec<u8>, reply: PtyReply },
-    Resize { rows: u16, cols: u16, reply: PtyReply },
+    Write {
+        data: Vec<u8>,
+        input_seq: Option<u64>,
+        reply: PtyReply,
+    },
+    Resize {
+        rows: u16,
+        cols: u16,
+        reply: PtyReply,
+    },
 }
 
 enum PtyIoTicketInner {
-    Queued(oneshot::Receiver<Result<()>>),
+    Queued(oneshot::Receiver<Result<PtyIoResult>>),
     Backpressured {
         tx: mpsc::Sender<PtyIoCmd>,
         cmd: PtyIoCmd,
-        rx: oneshot::Receiver<Result<()>>,
+        rx: oneshot::Receiver<Result<PtyIoResult>>,
     },
 }
 
@@ -67,7 +84,7 @@ enum PtyIoTicketInner {
 pub struct PtyIoTicket(PtyIoTicketInner);
 
 impl PtyIoTicket {
-    pub async fn finish(self) -> Result<()> {
+    pub async fn finish(self) -> Result<PtyIoResult> {
         let rx = match self.0 {
             PtyIoTicketInner::Queued(rx) => rx,
             PtyIoTicketInner::Backpressured { tx, cmd, rx } => {
@@ -218,9 +235,20 @@ impl PtyManager {
             .map_err(|e| Error::Message(format!("pty writer: {e}")))?;
         let killer = child.clone_killer();
         let master: Box<dyn MasterPty + Send> = pair.master;
+        let initial_mode = query_master_mode(master.as_ref());
+        let mode_supported = cfg!(unix) && initial_mode.is_some();
+        #[cfg(unix)]
+        let reader_mode_fd = clone_master_mode_fd(master.as_ref());
+        let last_input_seq = Arc::new(AtomicU64::new(0));
 
         let (io_tx, io_rx) = mpsc::channel::<PtyIoCmd>(PTY_IO_CHANNEL_BOUND);
-        spawn_pty_io_worker(&session_id, master, writer, io_rx)?;
+        spawn_pty_io_worker(
+            &session_id,
+            master,
+            writer,
+            io_rx,
+            Arc::clone(&last_input_seq),
+        )?;
 
         {
             let mut sessions = self
@@ -265,13 +293,17 @@ impl PtyManager {
 
         // Queue the ack before any output frame. The child may already have
         // exited; its bytes sit in the PTY buffer until the reader starts.
-        if let Err(err) = resp
-            .ack(serde_json::json!({
-                "session_id": session_id,
-                "rows": rows,
-                "cols": cols,
-            }))
-            .await
+        let mut ack_body = serde_json::json!({
+            "session_id": session_id,
+            "rows": rows,
+            "cols": cols,
+            "mode_supported": mode_supported,
+        });
+        if let Some(m) = initial_mode {
+            ack_body["echo"] = serde_json::json!(m.echo);
+            ack_body["icanon"] = serde_json::json!(m.icanon);
+        }
+        if let Err(err) = resp.ack(ack_body).await
         {
             self.close(&session_id, None).ok();
             tokio::task::spawn_blocking(move || {
@@ -298,6 +330,7 @@ impl PtyManager {
         // return while the last bytes are still in the master buffer, and the
         // client stops on exit. A dead relay socket does not stop the read:
         // frames stay in the replay ring until the node redials.
+        let reader_last_seq = Arc::clone(&last_input_seq);
         let mut reader_done = tokio::task::spawn_blocking(move || {
             let mut reader = reader;
             let mut buf = [0u8; 4096];
@@ -309,11 +342,28 @@ impl PtyManager {
                         if let Ok(mut extra) = resp_reader.extra.lock() {
                             extra.push_stream("pty", &buf[..n]);
                         }
+                        #[cfg(unix)]
+                        let mode = reader_mode_fd.as_ref().and_then(|fd| {
+                            use std::os::fd::AsRawFd;
+                            agentlink_core::process::query_pty_mode_fd(fd.as_raw_fd())
+                        });
+                        #[cfg(not(unix))]
+                        let mode: Option<PtyModeState> = None;
+                        let ack_seq = reader_last_seq.load(Ordering::Acquire);
+                        let pty_meta = if mode.is_some() || ack_seq > 0 {
+                            Some(PtyChunkMeta {
+                                mode,
+                                input_seq_ack: (ack_seq > 0).then_some(ack_seq),
+                            })
+                        } else {
+                            None
+                        };
                         let env = agentlink_core::Envelope::Chunk {
                             request_id: request_id.clone(),
                             stream: "pty".into(),
                             data_b64: util::b64_encode(&buf[..n]),
                             seq: 0,
+                            pty_meta,
                         };
                         resp_reader.emit_blocking(&env);
                     }
@@ -390,6 +440,7 @@ impl PtyManager {
         &self,
         session_id: &str,
         data: Vec<u8>,
+        input_seq: Option<u64>,
         peer: &str,
     ) -> Result<PtyIoTicket> {
         if data.len() > MAX_PTY_INPUT_BYTES {
@@ -401,6 +452,7 @@ impl PtyManager {
         let (reply_tx, reply_rx) = oneshot::channel();
         let cmd = PtyIoCmd::Write {
             data,
+            input_seq,
             reply: PtyReply::Async(reply_tx),
         };
         match io_tx.try_send(cmd) {
@@ -447,8 +499,16 @@ impl PtyManager {
         }
     }
 
-    pub async fn write_async(&self, session_id: &str, data: Vec<u8>, peer: &str) -> Result<()> {
-        self.enqueue_write(session_id, data, peer)?.finish().await
+    pub async fn write_async(
+        &self,
+        session_id: &str,
+        data: Vec<u8>,
+        input_seq: Option<u64>,
+        peer: &str,
+    ) -> Result<PtyIoResult> {
+        self.enqueue_write(session_id, data, input_seq, peer)?
+            .finish()
+            .await
     }
 
     pub async fn resize_async(
@@ -461,6 +521,7 @@ impl PtyManager {
         self.enqueue_resize(session_id, rows, cols, peer)?
             .finish()
             .await
+            .map(|_| ())
     }
 
     #[cfg(test)]
@@ -474,6 +535,7 @@ impl PtyManager {
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         let mut cmd = PtyIoCmd::Write {
             data: data.to_vec(),
+            input_seq: None,
             reply: PtyReply::Sync(reply_tx),
         };
         loop {
@@ -491,6 +553,7 @@ impl PtyManager {
         reply_rx
             .recv()
             .map_err(|_| Error::Message("pty session closed".into()))?
+            .map(|_| ())
     }
 
     #[cfg(test)]
@@ -517,6 +580,7 @@ impl PtyManager {
         reply_rx
             .recv()
             .map_err(|_| Error::Message("pty session closed".into()))?
+            .map(|_| ())
     }
 
     fn authorized_io_tx(&self, session_id: &str, peer: &str) -> Result<mpsc::Sender<PtyIoCmd>> {
@@ -657,11 +721,36 @@ impl PtyManager {
     }
 }
 
+#[cfg(unix)]
+#[allow(unsafe_code)]
+fn clone_master_mode_fd(master: &dyn MasterPty) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::BorrowedFd;
+    let raw = master.as_raw_fd()?;
+    if raw < 0 {
+        return None;
+    }
+    // SAFETY: `master` owns `raw` and stays alive throughout this call.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(raw) };
+    borrowed.try_clone_to_owned().ok()
+}
+
+#[cfg(unix)]
+fn query_master_mode(master: &dyn MasterPty) -> Option<PtyModeState> {
+    let raw = master.as_raw_fd()?;
+    agentlink_core::process::query_pty_mode_fd(raw)
+}
+
+#[cfg(not(unix))]
+fn query_master_mode(_master: &dyn MasterPty) -> Option<PtyModeState> {
+    None
+}
+
 fn spawn_pty_io_worker(
     session_id: &str,
     master: Box<dyn MasterPty + Send>,
     mut writer: Box<dyn Write + Send>,
     mut rx: mpsc::Receiver<PtyIoCmd>,
+    last_input_seq: Arc<AtomicU64>,
 ) -> Result<()> {
     let prefix = session_id.get(..8).unwrap_or(session_id);
     std::thread::Builder::new()
@@ -669,11 +758,26 @@ fn spawn_pty_io_worker(
         .spawn(move || {
             while let Some(cmd) = rx.blocking_recv() {
                 match cmd {
-                    PtyIoCmd::Write { data, reply } => {
+                    PtyIoCmd::Write {
+                        data,
+                        input_seq,
+                        reply,
+                    } => {
                         let res = writer
                             .write_all(&data)
                             .and_then(|()| writer.flush())
-                            .map_err(Error::Io);
+                            .map_err(Error::Io)
+                            .map(|()| {
+                                if let Some(seq) = input_seq {
+                                    last_input_seq.fetch_max(seq, Ordering::AcqRel);
+                                }
+                                let mode = query_master_mode(master.as_ref());
+                                PtyIoResult {
+                                    mode_supported: cfg!(unix) && mode.is_some(),
+                                    mode,
+                                    input_seq,
+                                }
+                            });
                         reply.send(res);
                     }
                     PtyIoCmd::Resize { rows, cols, reply } => {
@@ -684,7 +788,8 @@ fn spawn_pty_io_worker(
                                 pixel_width: 0,
                                 pixel_height: 0,
                             })
-                            .map_err(|e| Error::Message(format!("pty resize: {e}")));
+                            .map_err(|e| Error::Message(format!("pty resize: {e}")))
+                            .map(|()| PtyIoResult::default());
                         reply.send(res);
                     }
                 }
@@ -1086,14 +1191,14 @@ mod tests {
             .await
             .expect("open cat pty");
         let oversize = vec![b'x'; MAX_PTY_INPUT_BYTES + 1];
-        let err = mgr.enqueue_write(&sid, oversize, "alice").err().expect("oversize must fail");
+        let err = mgr.enqueue_write(&sid, oversize, None, "alice").err().expect("oversize must fail");
         assert!(err.to_string().contains("limit"), "{err}");
 
         // Enqueue multiple sequential chunks in order and verify FIFO arrival.
         let mut tickets = Vec::new();
         for ch in ["FIRST_", "SECOND_", "THIRD\n"] {
             tickets.push(
-                mgr.enqueue_write(&sid, ch.as_bytes().to_vec(), "alice")
+                mgr.enqueue_write(&sid, ch.as_bytes().to_vec(), None, "alice")
                     .expect("enqueue"),
             );
         }

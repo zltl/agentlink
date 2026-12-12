@@ -85,6 +85,7 @@ impl Responder {
             stream: stream.to_string(),
             data_b64: util::b64_encode(data),
             seq: 0,
+            pty_meta: None,
         })
         .await
     }
@@ -285,12 +286,14 @@ pub async fn dispatch(
         Op::PtyInput {
             session_id,
             data_b64,
+            input_seq,
         } => pty_input(
             &resp,
             ctx.pty,
             ctx.peer_id,
             &session_id,
             &data_b64,
+            input_seq,
             ctx.pty_ticket.take(),
         )
         .await
@@ -1568,6 +1571,7 @@ async fn pty_input(
     peer: &str,
     session_id: &str,
     data_b64: &str,
+    input_seq: Option<u64>,
     pre_enqueued: Option<crate::pty_session::PtyIoTicket>,
 ) -> Result<()> {
     let data = util::b64_decode(data_b64)?;
@@ -1580,11 +1584,22 @@ async fn pty_input(
     let nbytes = data.len();
     // Route through the bounded per-session ordered I/O channel so keystroke
     // order is preserved and stalled writes never block a Tokio worker.
-    match pre_enqueued {
+    let io_res = match pre_enqueued {
         Some(ticket) => ticket.finish().await?,
-        None => pty.write_async(session_id, data, peer).await?,
+        None => pty.write_async(session_id, data, input_seq, peer).await?,
+    };
+    let mut body = serde_json::json!({
+        "bytes": nbytes,
+        "mode_supported": io_res.mode_supported,
+    });
+    if let Some(seq) = io_res.input_seq.or(input_seq) {
+        body["input_seq"] = serde_json::json!(seq);
     }
-    resp.ok(serde_json::json!({"bytes": nbytes})).await?;
+    if let Some(m) = io_res.mode {
+        body["echo"] = serde_json::json!(m.echo);
+        body["icanon"] = serde_json::json!(m.icanon);
+    }
+    resp.ok(body).await?;
     Ok(())
 }
 
@@ -1599,7 +1614,9 @@ async fn pty_resize(
 ) -> Result<()> {
     // Runs on the same per-session ordered I/O thread off Tokio async workers.
     match pre_enqueued {
-        Some(ticket) => ticket.finish().await?,
+        Some(ticket) => {
+            let _ = ticket.finish().await?;
+        }
         None => pty.resize_async(session_id, rows, cols, peer).await?,
     }
     resp.ok(serde_json::json!({"rows": rows, "cols": cols}))

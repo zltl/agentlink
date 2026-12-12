@@ -1,6 +1,6 @@
 # Contributing to Agentlink
 
-By contributing to Agentlink, you agree that your contributions will be dual-licensed under `MIT OR Apache-2.0` (see `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE`).
+By contributing to Agentlink, you agree that your contributions will be licensed under `GPL-3.0-or-later` (see `LICENSE` and `NOTICE`).
 
 ## Toolchain and Prerequisites
 
